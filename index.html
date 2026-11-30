@@ -550,7 +550,7 @@ async function openPatient(patientId) {
     <div class="flex justify-between items-start mb-4">
       <div>
         <h3 class="text-2xl font-bold">${esc(patientName(p))}</h3>
-        <p class="text-gray-500 text-sm">${esc(p.number||'')} · ${esc(p.gender||'')} · ${p.age ? esc(p.age)+' yrs' : esc(p.dob||'')} · ${esc(p.phone||'')}</p>
+        <p class="text-gray-500 text-sm">${esc(p.number||'')} · ${esc(p.gender||'')} · ${p.age ? esc(p.age)+' yrs' : esc(p.dob||'')} · ${esc(p.address||'')}</p>
       </div>
       <button onclick="closeModal()" class="btn btn-secondary">Close</button>
     </div>
