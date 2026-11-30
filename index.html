@@ -419,7 +419,7 @@ async function viewPatients(c) {
     </div>
     <div class="card overflow-x-auto">
       <table>
-        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Phone</th><th>Blood</th><th>Registered</th><th>Actions</th></tr></thead>
+        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Residence</th><th>Diagnosis</th><th>Registered</th><th>Actions</th></tr></thead>
         <tbody id="patientRows"></tbody>
       </table>
     </div>`;
@@ -445,8 +445,8 @@ function renderPatientRows(list) {
       <td>${esc(p.number || '—')}</td>
       <td><a href="#" onclick="openPatient('${p.id}');return false" class="text-blue-600 font-medium">${esc(patientName(p))}</a></td>
       <td>${esc(p.gender || '—')} / ${age}</td>
-      <td>${esc(p.phone || '—')}</td>
-      <td>${esc(p.bloodGroup || '—')}</td>
+      <td>${esc(p.residence || '—')}</td>
+      <td>${esc(p.diagnosis || '—')}</td>
       <td>${fmtDate(p.createdAt)}</td>
       <td><button onclick="openPatient('${p.id}')" class="text-blue-600 text-sm">Open</button></td>
     </tr>`;
@@ -477,12 +477,8 @@ async function newPatientModal() {
         <div><label class="label">Gender</label>
           <select id="pf_gender" class="input"><option value="">—</option><option>Male</option><option>Female</option></select>
         </div>
-        <div><label class="label">Phone</label><input id="pf_phone" class="input"></div>
-        <div><label class="label">Blood Group</label>
-          <select id="pf_bloodGroup" class="input"><option value="">—</option>
-            <option>A+</option><option>A-</option><option>B+</option><option>B-</option>
-            <option>AB+</option><option>AB-</option><option>O+</option><option>O-</option></select>
-        </div>
+                <div><label class="label">Residence</label><input id="pf_residence" class="input"></div>
+        <div><label class="label">Provisional Diagnosis</label><input id="pf_diagnosis" class="input"></div>
         <div class="col-span-2"><label class="label">Address</label><input id="pf_address" class="input"></div>
         <div><label class="label">Next of Kin</label><input id="pf_kin" class="input"></div>
         <div><label class="label">Next of Kin Phone</label><input id="pf_kinPhone" class="input"></div>
@@ -505,8 +501,8 @@ async function savePatient(e) {
     lastName: document.getElementById('pf_lastName').value.trim(),
     age: document.getElementById('pf_age').value,
     gender: document.getElementById('pf_gender').value,
-    phone: document.getElementById('pf_phone').value.trim(),
-    bloodGroup: document.getElementById('pf_bloodGroup').value,
+    residence: document.getElementById('pf_residence').value.trim(),
+    diagnosis: document.getElementById('pf_diagnosis').value.trim(),
     address: document.getElementById('pf_address').value.trim(),
     kin: document.getElementById('pf_kin').value.trim(),
     kinPhone: document.getElementById('pf_kinPhone').value.trim(),
