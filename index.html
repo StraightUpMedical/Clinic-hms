@@ -445,8 +445,8 @@ function renderPatientRows(list) {
       <td>${esc(p.number || '—')}</td>
       <td><a href="#" onclick="openPatient('${p.id}');return false" class="text-blue-600 font-medium">${esc(patientName(p))}</a></td>
       <td>${esc(p.gender || '—')} / ${age}</td>
-      <td>${esc(p.residence || '—')}</td>
-      <td>${esc(p.diagnosis || '—')}</td>
+      <td>${esc(p.residence || p.phone || '—')}</td>
+      <td>${esc(p.diagnosis || p.bloodGroup || '—')}</td>
       <td>${fmtDate(p.createdAt)}</td>
       <td><button onclick="openPatient('${p.id}')" class="text-blue-600 text-sm">Open</button></td>
     </tr>`;
