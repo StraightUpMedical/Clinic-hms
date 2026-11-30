@@ -419,7 +419,7 @@ async function viewPatients(c) {
     </div>
     <div class="card overflow-x-auto">
       <table>
-        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Residence</th><th>Diagnosis</th><th>Registered</th><th>Actions</th></tr></thead>
+        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Address</th><th>Diagnosis</th><th>Registered</th><th>Actions</th></tr></thead>
         <tbody id="patientRows"></tbody>
       </table>
     </div>`;
@@ -445,7 +445,7 @@ function renderPatientRows(list) {
       <td>${esc(p.number || '—')}</td>
       <td><a href="#" onclick="openPatient('${p.id}');return false" class="text-blue-600 font-medium">${esc(patientName(p))}</a></td>
       <td>${esc(p.gender || '—')} / ${age}</td>
-      <td>${esc(p.residence || p.phone || '—')}</td>
+      <td>${esc(p.Address || p.phone || '—')}</td>
       <td>${esc(p.diagnosis || p.bloodGroup || '—')}</td>
       <td>${fmtDate(p.createdAt)}</td>
       <td><button onclick="openPatient('${p.id}')" class="text-blue-600 text-sm">Open</button></td>
@@ -477,7 +477,7 @@ async function newPatientModal() {
         <div><label class="label">Gender</label>
           <select id="pf_gender" class="input"><option value="">—</option><option>Male</option><option>Female</option></select>
         </div>
-                <div><label class="label">Residence</label><input id="pf_residence" class="input"></div>
+                <div><label class="label">Address</label><input id="pf_Address" class="input"></div>
         <div><label class="label">Provisional Diagnosis</label><input id="pf_diagnosis" class="input"></div>
         <div class="col-span-2"><label class="label">Address</label><input id="pf_address" class="input"></div>
         <div><label class="label">Next of Kin</label><input id="pf_kin" class="input"></div>
@@ -501,7 +501,7 @@ async function savePatient(e) {
     lastName: document.getElementById('pf_lastName').value.trim(),
     age: document.getElementById('pf_age').value,
     gender: document.getElementById('pf_gender').value,
-    residence: document.getElementById('pf_residence').value.trim(),
+    Address: document.getElementById('pf_Address').value.trim(),
     diagnosis: document.getElementById('pf_diagnosis').value.trim(),
     address: document.getElementById('pf_address').value.trim(),
     kin: document.getElementById('pf_kin').value.trim(),
@@ -2419,7 +2419,7 @@ function referralNewModal(pid) {
       <div><label class="label">Age</label><input id="rf_age" class="input" value="${age}"></div>
       <div><label class="label">Date</label><input id="rf_date" type="date" class="input" value="${today}"></div>
       <div><label class="label">Next of Kin</label><input id="rf_kin" class="input" value="${p ? esc(p.kin||'') : ''}"></div>
-      <div class="col-span-2"><label class="label">Residence</label><input id="rf_residence" class="input" value="${p ? esc(p.address||'') : ''}"></div>
+      <div class="col-span-2"><label class="label">Address</label><input id="rf_Address" class="input" value="${p ? esc(p.address||'') : ''}"></div>
       <div class="col-span-2"><label class="label">Referred To (facility / department)</label><input id="rf_to" class="input" placeholder="e.g. Kenyatta National Hospital — Orthopedics"></div>
     </div>
 
@@ -2449,7 +2449,7 @@ function referralNewModal(pid) {
     document.getElementById('rf_gender').value = pt.gender || '';
     document.getElementById('rf_age').value = age;
     document.getElementById('rf_kin').value = pt.kin || '';
-    document.getElementById('rf_residence').value = pt.address || '';
+    document.getElementById('rf_Address').value = pt.address || '';
   });
   if (pid && p) {
     const inp = document.getElementById('rf_patient');
@@ -2474,7 +2474,7 @@ async function saveReferral() {
     age: document.getElementById('rf_age').value.trim(),
     date: document.getElementById('rf_date').value,
     kin: document.getElementById('rf_kin').value.trim(),
-    residence: document.getElementById('rf_residence').value.trim(),
+    Address: document.getElementById('rf_Address').value.trim(),
     referredTo,
     symptoms: document.getElementById('rf_symptoms').value.trim(),
     management: document.getElementById('rf_management').value.trim(),
@@ -2525,7 +2525,7 @@ async function referralPrint(id) {
           <td style="border:none;padding:2px"><b>Next of Kin:</b> ${esc(r.kin||'—')}</td>
         </tr>
         <tr>
-          <td style="border:none;padding:2px" colspan="2"><b>Residence:</b> ${esc(r.residence||'—')}</td>
+          <td style="border:none;padding:2px" colspan="2"><b>Address:</b> ${esc(r.Address||'—')}</td>
         </tr>
       </table>
 
