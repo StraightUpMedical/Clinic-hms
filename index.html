@@ -274,7 +274,7 @@ const NAV_ITEMS = [
   { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception'] },
   { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception'] },
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
-  { key: 'sawyers',       label: 'Sawyers',       roles: ['doctor','reception','nurse','radiology','lab'] },
+  { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
 ];
 
@@ -368,7 +368,7 @@ async function renderView(key) {
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') {
-      c.innerHTML = '<div class="card p-6"><h2 class="text-xl font-bold">Sawyers</h2></div>';
+      c.innerHTML = '<div class="card p-6"><h2 class="text-xl font-bold">Sawyers</h2><p class="mt-2 text-gray-600">Patient registration is currently unavailable.</p></div>';
     }
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
