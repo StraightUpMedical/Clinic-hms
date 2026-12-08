@@ -367,14 +367,131 @@ async function renderView(key) {
     else if (key === 'payments')    await viewPayments(c);
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'reports') await viewReports(c);  
-    else if (key === 'sawyers') {
-      c.innerHTML = '<div class="card p-6"><h2 class="text-xl font-bold">Sawyers</h2><p class="mt-2 text-gray-600">Patient registration is currently unavailable.</p></div>';
-    }
+    else if (key === 'sawyers') viewSawyers(c);
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
     console.error(e);
     c.innerHTML = `<div class="card p-6 text-red-600">Error: ${esc(e.message)}</div>`;
   }
+}
+
+const STAFF_AUTH_URL = 'https://clinic-hms-staff-auth.johnkimaninyoro.workers.dev';
+
+async function staffAuthRequest(path, body, adminSecret) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (adminSecret) headers.Authorization = 'Bearer ' + adminSecret;
+  const response = await fetch(STAFF_AUTH_URL + path, {
+    method: 'POST', headers, body: JSON.stringify(body), credentials: 'omit'
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Device service is unavailable');
+  return result;
+}
+
+function viewSawyers(container) {
+  const uid = auth.currentUser?.uid;
+  const item = NAV_ITEMS.find(item => item.key === 'sawyers');
+  if (!uid || !item.roles.includes(CURRENT_USER?.role)) return;
+  container.innerHTML = '<section class="card p-6">' +
+    '<h2 class="text-xl font-bold">Sawyers</h2>' +
+    '<p class="mt-2 text-gray-600">Patient registration is currently unavailable.</p>' +
+    '<h3 class="mt-5 font-semibold">Device setup</h3>' +
+    '<p class="mt-1 mb-3 text-sm text-gray-600">Request a code on the device you will use. Give the code to the clinic administrator within 15 minutes.</p>' +
+    '<button type="button" class="btn btn-primary" id="sawyersPair">Request device approval</button>' +
+    '<p class="mt-3 text-sm" role="status" id="sawyersDeviceStatus"></p>' +
+    '<form class="mt-4 hidden" id="sawyersVerify"><label class="label" for="sawyersPin">Staff PIN</label>' +
+    '<input id="sawyersPin" class="input max-w-xs" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required>' +
+    '<button class="btn btn-secondary mt-2" type="submit">Verify approved device</button></form></section>';
+  const storageKey = 'clinic-hms:staff-device:' + uid;
+  const pair = container.querySelector('#sawyersPair');
+  const status = container.querySelector('#sawyersDeviceStatus');
+  const verify = container.querySelector('#sawyersVerify');
+  let device;
+  try { device = JSON.parse(localStorage.getItem(storageKey)); } catch { device = null; }
+
+  function showDevice() {
+    if (!device) return;
+    verify.classList.remove('hidden');
+    pair.textContent = 'Request a replacement code';
+    status.textContent = Date.now() < device.expiresAt ? 'Approval code: ' + device.code : 'Enter your PIN if your administrator approved this device.';
+  }
+  showDevice();
+  pair.onclick = async () => {
+    if (device && !confirm('Request a new code for this browser? This replaces the saved device entry here.')) return;
+    pair.disabled = true;
+    try {
+      const request = await staffAuthRequest('/pair', {});
+      if (!/^[a-f0-9]{16}$/.test(request.code) || !/^[a-f0-9]{64}$/.test(request.deviceToken)) throw new Error('Invalid device response');
+      const entry = {code:request.code, token:request.deviceToken, expiresAt:Date.now() + 15 * 60000};
+      localStorage.setItem(storageKey, JSON.stringify(entry));
+      device = entry;
+      showDevice();
+    } catch { status.textContent = 'Could not request device approval. Try again or contact your administrator.'; }
+    finally { pair.disabled = false; }
+  };
+  verify.onsubmit = async event => {
+    event.preventDefault();
+    const button = verify.querySelector('button');
+    const pin = verify.querySelector('input');
+    const value = pin.value;
+    pin.value = '';
+    button.disabled = true;
+    try {
+      const {token} = await staffAuthRequest('/login', {deviceToken:device.token,pin:value});
+      const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0))));
+      if (claims.uid !== uid || auth.currentUser?.uid !== uid) throw new Error('The approval belongs to a different staff account.');
+      await auth.signInWithCustomToken(token);
+      const authCheck = await auth.currentUser.getIdTokenResult();
+      if (authCheck.claims.clinic_device !== device.code) throw new Error('Firebase could not verify this device.');
+      toast('Staff device verified', 'success');
+    } catch (error) { status.textContent = error.message || 'Could not verify this device.'; }
+    finally { button.disabled = false; }
+  };
+}
+
+function addStaffDeviceAdmin(container, users) {
+  const card = document.createElement('section');
+  card.className = 'card p-4 mb-4';
+  card.innerHTML = '<h3 class="font-semibold mb-2">Staff device approvals</h3>' +
+    '<form class="space-y-2"><label class="label">Staff account<select class="input" name="uid" required></select></label>' +
+    '<label class="label">Worker admin secret<input class="input" name="secret" type="password" autocomplete="off" required></label>' +
+    '<label class="label">Staff PIN for initial enrollment<input class="input" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"></label>' +
+    '<label class="label">Device approval code<input class="input" name="code" pattern="[a-f0-9]{16}" maxlength="16" autocomplete="off"></label>' +
+    '<button type="submit" class="btn btn-primary" value="approve">Approve device</button> ' +
+    '<button type="submit" class="btn btn-secondary" value="revoke">Revoke device</button>' +
+    '<p class="text-sm" role="status"></p></form>';
+  const form = card.querySelector('form');
+  const account = form.elements.uid;
+  account.add(new Option('Choose a staff account', ''));
+  users.filter(user => user.role && user.role !== 'pending').forEach(user => account.add(new Option(user.name || user.email || user.id, user.id)));
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const status = form.querySelector('[role="status"]');
+    const {uid,secret,pin,code} = Object.fromEntries(new FormData(form));
+    const revoke = event.submitter?.value === 'revoke';
+    if (!/^[a-f0-9]{16}$/.test(code) || (pin && !/^[0-9]{4}$/.test(pin))) {
+      status.textContent = 'Enter a valid device code. If enrolling a new staff PIN, enter four digits.';
+      return;
+    }
+    form.elements.secret.value = '';
+    form.elements.pin.value = '';
+    const buttons = [...form.querySelectorAll('button')];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      if (revoke) await staffAuthRequest('/admin/revoke',{code},secret);
+      else {
+        if (pin) {
+          if (!confirm('Set the Worker PIN for the selected staff account? This replaces any previously enrolled PIN for that account.')) return;
+          await staffAuthRequest('/admin/staff',{uid,pin},secret);
+        }
+        await staffAuthRequest('/admin/approve',{uid,code},secret);
+      }
+      status.textContent = revoke ? 'Device revoked for future sign-ins.' : 'Device approved. Ask staff to verify it in Sawyers.';
+    } catch(error) { status.textContent = error.message || 'The device operation failed.'; }
+    finally { buttons.forEach(button => { button.disabled = false; }); }
+  };
+  container.appendChild(card);
 }
 
 // ---------- DASHBOARD ----------
@@ -5527,6 +5644,7 @@ async function viewAdmin(c) {
         <button onclick="manageRadCatalog()" class="btn btn-secondary">🩻 Radiology Tests</button>
       </div>
     </div>`;
+  addStaffDeviceAdmin(c, users);
 }
 
 async function changeRole(uid, role) {
