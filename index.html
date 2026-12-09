@@ -611,7 +611,7 @@ async function viewSawyers(container) {
     <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
     <p role="status" id="sawyersStatus" class="text-sm">Loading Sawyer patients…</p>
     <label class="label">Sawyer patient <select class="input" id="sawyersPatient"><option value="">Choose a patient</option></select></label>
-    ${mayRegister ? `<details class="border rounded p-3">
+    ${mayRegister ? `<details open class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a Sawyer patient</summary>
       <form id="sawyersRegistration" class="mt-3 space-y-2">
         <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
@@ -619,7 +619,7 @@ async function viewSawyers(container) {
         <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
         <button type="submit" class="btn btn-primary">Register in Sawyers</button>
       </form>
-    </details>` : ''}
+    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
     <div id="sawyersDetails" class="space-y-4"></div>
   </section>`);
   container.replaceChildren(panel);
@@ -730,7 +730,7 @@ async function viewSumGirls(container) {
     <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
     <p role="status" id="sumGirlsStatus" class="text-sm">Loading SUM Children Home Girls patients…</p>
     <label class="label">SUM Children Home Girls patient <select class="input" id="sumGirlsPatient"><option value="">Choose a patient</option></select></label>
-    ${mayRegister ? `<details class="border rounded p-3">
+    ${mayRegister ? `<details open class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a SUM Children Home Girls patient</summary>
       <form id="sumGirlsRegistration" class="mt-3 space-y-2">
         <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
@@ -738,7 +738,7 @@ async function viewSumGirls(container) {
         <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
         <button type="submit" class="btn btn-primary">Register in SUM Children Home Girls</button>
       </form>
-    </details>` : ''}
+    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
     <div id="sumGirlsDetails" class="space-y-4"></div>
   </section>`);
   container.replaceChildren(panel);
@@ -853,7 +853,7 @@ async function viewContracts(container) {
     <p role="status" id="contractsStatus" class="text-sm">Loading contract patients…</p>
     <div id="contractCompanyTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="Contract companies"></div>
     <label class="label">Contract patient <select class="input" id="contractPatient"><option value="">Choose a patient</option></select></label>
-    ${mayRegister ? `<details class="border rounded p-3">
+    ${mayRegister ? `<details open class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a contract patient</summary>
       <form id="contractRegistration" class="mt-3 space-y-2">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -866,7 +866,7 @@ async function viewContracts(container) {
         </div>
         <button type="submit" class="btn btn-primary">Register contract patient</button>
       </form>
-    </details>` : ''}
+    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
     <div id="contractDetails" class="space-y-4"></div>
   </section>`);
   container.replaceChildren(panel);
@@ -1100,7 +1100,7 @@ async function viewMission(container) {
       <button type="button" class="btn btn-secondary" role="tab" aria-selected="false" data-type="student">Students</button>
     </div>
     <label class="label">Mission employee or student <select class="input" id="missionPatient"><option value="">Choose a person</option></select></label>
-    ${mayRegister ? `<details class="border rounded p-3">
+    ${mayRegister ? `<details open class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a mission employee or student</summary>
       <form id="missionRegistration" class="mt-3 space-y-2">
         <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
@@ -1113,7 +1113,7 @@ async function viewMission(container) {
         <label class="label">Student admission number / employee number <input class="input" name="missionRef" maxlength="100"></label>
         <button type="submit" class="btn btn-primary">Register person</button>
       </form>
-    </details>` : ''}
+    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
     <div id="missionDetails" class="space-y-4"></div>
   </section>`);
   container.replaceChildren(panel);
