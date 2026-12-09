@@ -461,8 +461,8 @@ auth.onAuthStateChanged(async (user) => {
 
 // ---------- NAVIGATION ----------
 const NAV_ITEMS = [
-  { key: 'dashboard',     label: 'Dashboard',     roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
-  { key: 'patients',      label: 'Patients',      roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
+  { key: 'dashboard',     label: 'Dashboard',     roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','orthopedics'] },
+  { key: 'patients',      label: 'Patients',      roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','orthopedics'] },
   { key: 'appointments', label: 'Appointments', roles: ['admin','doctor','nurse','reception','cashier'] },
   { key: 'queue', label: 'Queue', roles: ['admin','doctor','nurse','reception','cashier'] },
   { key: 'nurse',         label: 'Nurse / Triage',roles: ['admin','nurse','doctor'] },
@@ -471,7 +471,7 @@ const NAV_ITEMS = [
   { key: 'lab',           label: 'Laboratory',    roles: ['admin','lab','doctor','nurse'] },
   { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','doctor'] },
   { key: 'pharmacy',      label: 'Pharmacy',      roles: ['admin','pharmacy','doctor'] },
-  { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor'] },
+  { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor','ortho','orthopedics'] },
   { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception'] },
   { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception'] },
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
@@ -1318,6 +1318,167 @@ async function viewMission(container) {
 
  
 
+// ---------- APPOINTMENT REMINDERS ----------
+const APPOINTMENT_REMINDER_ROLES = new Set(['admin','doctor','reception','lab','radiology','ortho','orthopedics']);
+
+function appointmentArea(appt) {
+  return appt.department || 'consultation';
+}
+function appointmentReminderStatus(appt) {
+  if (appt.reminderStatus) return appt.reminderStatus;
+  if (appt.status === 'completed') return 'seen';
+  if (appt.status === 'cancelled') return 'cancelled';
+  return 'pending';
+}
+function appointmentVisibleToRole(appt, role, uid) {
+  if (role === 'admin' || role === 'reception') return true;
+  const area = appointmentArea(appt);
+  if (role === 'doctor') return appt.doctorId ? appt.doctorId === uid : area === 'consultation';
+  if (role === 'lab') return area === 'laboratory';
+  if (role === 'radiology') return area === 'radiology';
+  if (role === 'ortho' || role === 'orthopedics') return area === 'orthopedics';
+  return false;
+}
+function appointmentAreaLabel(area) {
+  return ({consultation:'Consultation', laboratory:'Laboratory', radiology:'Radiology', orthopedics:'Orthopedics'})[area] || area;
+}
+function appointmentReminderLabel(status) {
+  return ({pending:'Not called', called:'Called', seen:'Seen', postponed:'Postponed', cancelled:'Cancelled'})[status] || status;
+}
+
+async function renderAppointmentReminders(host) {
+  if (!host) return;
+  const uid = auth.currentUser?.uid;
+  const role = CURRENT_USER?.role;
+  if (!uid || !APPOINTMENT_REMINDER_ROLES.has(role)) {
+    host.remove();
+    return;
+  }
+
+  const title = role === 'admin' || role === 'reception' ? 'Upcoming appointment reminders' : 'My upcoming appointment reminders';
+  host.innerHTML = '<section class="card p-4 mb-4"><h3 class="font-semibold">'+title+'</h3><p class="mt-2 text-sm text-gray-500" role="status">Loading appointments…</p></section>';
+
+  try {
+    const snap = await db.collection('appointments')
+      .where('date','>=',todayStr())
+      .orderBy('date','asc')
+      .limit(250)
+      .get();
+    if (!host.isConnected || auth.currentUser?.uid !== uid || CURRENT_USER?.role !== role) return;
+
+    const appointments = snap.docs.map(d => ({id:d.id,...d.data()}))
+      .filter(a => appointmentVisibleToRole(a,role,uid))
+      .sort((a,b) => (a.date||'').localeCompare(b.date||'') || (a.time||'').localeCompare(b.time||''));
+    const rows = appointments.map(a => {
+      const status = appointmentReminderStatus(a);
+      const statusColor = status === 'seen' ? 'bg-green-100 text-green-700' :
+        status === 'cancelled' ? 'bg-gray-200 text-gray-700' :
+        status === 'called' ? 'bg-blue-100 text-blue-700' :
+        status === 'postponed' ? 'bg-yellow-100 text-yellow-700' : 'bg-gray-100 text-gray-700';
+      const canUpdate = status !== 'seen' && status !== 'cancelled';
+      const actions = canUpdate
+        ? '<div class="flex flex-wrap gap-2">'+
+          '<button type="button" class="btn btn-secondary text-sm" data-reminder-action="called" data-appt-id="'+esc(a.id)+'">Called</button>'+
+          '<button type="button" class="btn btn-secondary text-sm" data-reminder-action="seen" data-appt-id="'+esc(a.id)+'">Seen</button>'+
+          '<button type="button" class="btn btn-secondary text-sm" data-reminder-action="postpone" data-appt-id="'+esc(a.id)+'">Postpone</button>'+
+          '<button type="button" class="btn btn-secondary text-sm" data-reminder-action="cancelled" data-appt-id="'+esc(a.id)+'">Cancel</button></div>'
+        : '<span class="text-sm text-gray-500">—</span>';
+      const p = CACHE.patients.find(x => x.id === a.patientId);
+      const patient = a.patientName || (p ? patientName(p) : '—');
+      return '<tr>'+
+        '<td><b>'+esc(a.date||'—')+'</b><br><span class="text-sm text-gray-500">'+esc(a.time||'')+'</span></td>'+
+        '<td>'+esc(patient)+'</td>'+
+        '<td>'+esc(appointmentAreaLabel(appointmentArea(a)))+'</td>'+
+        (role === 'admin' || role === 'reception' ? '<td>'+esc(a.phone||'—')+'</td>' : '')+
+        '<td><span class="badge '+statusColor+'">'+esc(appointmentReminderLabel(status))+'</span>'+
+          (a.reason ? '<div class="text-xs text-gray-500 mt-1">'+esc(a.reason)+'</div>' : '')+'</td>'+
+        '<td>'+actions+'</td></tr>';
+    }).join('');
+    const columns = '<th>Date &amp; time</th><th>Patient</th><th>Clinic area</th>'+
+      (role === 'admin' || role === 'reception' ? '<th>Phone</th>' : '')+
+      '<th>Reminder status</th><th>Update</th>';
+    host.innerHTML = '<section class="card p-4 mb-4">'+
+      '<div class="flex items-center justify-between gap-2 flex-wrap mb-2"><h3 class="font-semibold">'+title+'</h3>'+
+      '<span class="badge bg-blue-100 text-blue-700">'+appointments.length+' upcoming</span></div>'+
+      (appointments.length ? '<div class="overflow-x-auto"><table><thead><tr>'+columns+'</tr></thead><tbody>'+rows+'</tbody></table></div>' :
+        '<p class="text-sm text-gray-500">No upcoming appointments for this role or clinic area.</p>')+
+      '</section>';
+    host.querySelectorAll('[data-reminder-action]').forEach(button => {
+      button.addEventListener('click', () => apptReminderSet(button.dataset.apptId,button.dataset.reminderAction));
+    });
+  } catch (error) {
+    console.error('Appointment reminders could not load:', error);
+    if (host.isConnected && auth.currentUser?.uid === uid) {
+      host.innerHTML = '<section class="card p-4 mb-4"><h3 class="font-semibold">'+title+'</h3><p class="mt-2 text-sm text-red-600" role="status">Could not load appointment reminders. Check the connection and try again.</p></section>';
+    }
+  }
+}
+
+async function apptReminderSet(id, action) {
+  if (action === 'postpone') return apptPostponeModal(id);
+  if (!['called','seen','cancelled'].includes(action)) return;
+  const patch = {
+    reminderStatus: action,
+    [action+'At']: firebase.firestore.FieldValue.serverTimestamp(),
+    [action+'By']: CURRENT_USER.uid
+  };
+  if (action === 'seen') {
+    patch.status = 'completed';
+    patch.completedAt = firebase.firestore.FieldValue.serverTimestamp();
+    patch.completedBy = CURRENT_USER.uid;
+  } else if (action === 'cancelled') {
+    patch.status = 'cancelled';
+    patch.cancelledAt = firebase.firestore.FieldValue.serverTimestamp();
+    patch.cancelledBy = CURRENT_USER.uid;
+  }
+  try {
+    await db.collection('appointments').doc(id).update(patch);
+    toast('Appointment marked '+appointmentReminderLabel(action).toLowerCase(), 'success');
+    renderView(CURRENT_VIEW);
+  } catch (error) {
+    console.error('Appointment reminder update failed:', error);
+    toast('Could not update appointment. Check permissions and connection.', 'error');
+  }
+}
+
+async function apptPostponeModal(id) {
+  try {
+    const snap = await db.collection('appointments').doc(id).get();
+    if (!snap.exists) return toast('Appointment not found', 'error');
+    const appt = snap.data();
+    openModal(
+      '<h3 class="text-xl font-bold mb-4">Postpone appointment</h3>'+
+      '<div class="grid grid-cols-2 gap-3">'+
+      '<label class="label">New date<input id="appt_postpone_date" type="date" class="input" min="'+todayStr()+'" value="'+esc(appt.date||todayStr())+'"></label>'+
+      '<label class="label">New time<input id="appt_postpone_time" type="time" class="input" value="'+esc(appt.time||'09:00')+'"></label></div>'+
+      '<div class="flex justify-end gap-2 mt-4"><button type="button" onclick="closeModal()" class="btn btn-secondary">Keep appointment</button>'+
+      '<button type="button" onclick="apptPostponeSave(\\''+esc(id)+'\\')" class="btn btn-primary">Save new date</button></div>'
+    );
+  } catch (error) {
+    console.error('Appointment could not be opened for postponement:', error);
+    toast('Could not open appointment. Check the connection.', 'error');
+  }
+}
+
+async function apptPostponeSave(id) {
+  const date = document.getElementById('appt_postpone_date')?.value;
+  const time = document.getElementById('appt_postpone_time')?.value;
+  if (!date || !time || date < todayStr()) return toast('Choose a valid future date and time', 'error');
+  try {
+    await db.collection('appointments').doc(id).update({
+      date, time, status:'scheduled', reminderStatus:'postponed',
+      postponedAt:firebase.firestore.FieldValue.serverTimestamp(),
+      postponedBy:CURRENT_USER.uid
+    });
+    closeModal();
+    toast('Appointment postponed', 'success');
+    renderView(CURRENT_VIEW);
+  } catch (error) {
+    console.error('Appointment postponement failed:', error);
+    toast('Could not postpone appointment. Check permissions and connection.', 'error');
+  }
+}
+
 // ---------- DASHBOARD ----------
 async function viewDashboard(c) {
   const today = todayStr();
@@ -1334,6 +1495,7 @@ async function viewDashboard(c) {
     <div class="dashboard-metrics">
       ${cards.map(x => `<div class="card dashboard-metric"><div class="dashboard-metric-label">${x.label}</div><strong class="dashboard-metric-value">…</strong></div>`).join('')}
     </div>
+    <div id="dashboardAppointmentReminders"></div>
     <div class="card dashboard-actions">
       <h3 class="font-semibold mb-2">Quick Actions</h3>
       <div class="flex flex-wrap gap-2">
@@ -1343,6 +1505,7 @@ async function viewDashboard(c) {
         <button onclick="renderView('payments')" class="btn btn-secondary">Record Payment</button>
       </div>
     </div>`;
+  renderAppointmentReminders(c.querySelector('#dashboardAppointmentReminders'));
   const slots = c.querySelectorAll('.dashboard-metric-value');
   const register = c.querySelector('[data-dashboard-register]');
   startupCache.then(() => {
@@ -1969,6 +2132,7 @@ async function viewConsultation(c) {
       </div>
     </div>
 
+    <div id="doctorAppointmentReminders"></div>
     <div class="card p-4 mb-4">
       <h3 class="font-semibold mb-2">Waiting for Doctor (${waiting.length})</h3>
       ${waiting.length ? `<table><thead><tr><th>Patient</th><th>No.</th><th>Vitals</th><th>Action</th></tr></thead><tbody>
@@ -2010,6 +2174,7 @@ async function viewConsultation(c) {
         }).join('')}
       </tbody></table></div>` : '<p class="text-gray-400">No consultations for this period.</p>'}
     </div>`;
+  renderAppointmentReminders(c.querySelector('#doctorAppointmentReminders'));
 }
 
 function consultJump(d) {
@@ -2804,6 +2969,7 @@ async function viewLab(c) {
       </div>
     </div>
 
+    <div id="labAppointmentReminders"></div>
     <div class="card p-4 mb-4">
       <h3 class="font-semibold mb-2">Pending (${pending.length})</h3>
       ${pending.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Tests</th><th>Status</th><th></th></tr></thead><tbody>
@@ -2834,6 +3000,7 @@ async function viewLab(c) {
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No completed orders.</p>'}
     </div>`;
+  renderAppointmentReminders(c.querySelector('#labAppointmentReminders'));
 }
 
 function labSelectPatient(pid) { labNewOrderModal(pid); }
@@ -3150,6 +3317,7 @@ async function viewRadiology(c) {
       </div>
     </div>
 
+    <div id="radiologyAppointmentReminders"></div>
     <div class="card p-4 mb-4">
       <h3 class="font-semibold mb-2">Pending (${pending.length})</h3>
       ${pending.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Study</th><th></th></tr></thead><tbody>
@@ -3179,6 +3347,7 @@ async function viewRadiology(c) {
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No completed studies.</p>'}
     </div>`;
+  renderAppointmentReminders(c.querySelector('#radiologyAppointmentReminders'));
 }
 
 function radSelectPatient(pid) { radNewOrderModal(pid); }
@@ -3669,6 +3838,7 @@ async function viewAppointments(c) {
       </div>
     </div>
 
+    <div id="appointmentPageReminders"></div>
     <div class="card p-4 mb-4">
       <div class="flex items-center gap-4 flex-wrap">
         <div>
@@ -3712,6 +3882,7 @@ async function viewAppointments(c) {
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No appointments for this day. Click "+ Book Appointment".</p>'}
     </div>`;
+  renderAppointmentReminders(c.querySelector('#appointmentPageReminders'));
 }
 
 function apptQuickJump(dateStr) {
@@ -3738,6 +3909,12 @@ async function newApptModal() {
         <select id="ap_doctor" class="input">
           <option value="">— Any —</option>
           ${CACHE.doctors.map(d => `<option value="${d.id}">${esc(d.name||d.email)}</option>`).join('')}
+        </select>
+      </div>
+      <div><label class="label">Clinic area</label>
+        <select id="ap_department" class="input">
+          <option value="consultation">Consultation</option><option value="laboratory">Laboratory</option>
+          <option value="radiology">Radiology</option><option value="orthopedics">Orthopedics</option>
         </select>
       </div>
       <div><label class="label">Date *</label><input id="ap_date" type="date" class="input" value="${APPT_DATE}"></div>
@@ -3768,6 +3945,7 @@ async function saveAppt() {
     patientId,
     patientName: p ? patientName(p) : inp.value.trim(),
     doctorId: document.getElementById('ap_doctor').value,
+    department: document.getElementById('ap_department').value,
     date, time,
     phone: document.getElementById('ap_phone').value.trim(),
     reason: document.getElementById('ap_reason').value.trim(),
@@ -3782,11 +3960,14 @@ async function saveAppt() {
 }
 
 async function apptSetStatus(id, status) {
-  await db.collection('appointments').doc(id).update({
+  const reminderStatus = status === 'completed' ? 'seen' : status === 'cancelled' ? 'cancelled' : null;
+  const update = {
     status,
     [`${status.replace('-','')}At`]: firebase.firestore.FieldValue.serverTimestamp(),
     [`${status.replace('-','')}By`]: CURRENT_USER.uid
-  });
+  };
+  if (reminderStatus) update.reminderStatus = reminderStatus;
+  await db.collection('appointments').doc(id).update(update);
   toast(`Marked ${status}`, 'success');
   renderView('appointments');
 }
@@ -5085,6 +5266,7 @@ async function viewOrthopedics(c) {
       <h2 class="text-2xl font-bold">Orthopedics</h2>
       <button onclick="orthoNewCaseModal()" class="btn btn-primary">+ New Case</button>
     </div>
+    <div id="orthopedicsAppointmentReminders"></div>
     <div class="card p-4">
       ${cases.length ? `<table><thead><tr>
         <th>Date</th><th>Patient</th><th>Injury</th><th>Procedure</th><th>Next follow-up</th><th></th>
@@ -5102,6 +5284,7 @@ async function viewOrthopedics(c) {
       }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No orthopedic cases yet.</p>'}
     </div>`;
+  renderAppointmentReminders(c.querySelector('#orthopedicsAppointmentReminders'));
 }
 
 function orthoSelectPatient(pid) { orthoNewCaseModal(pid); }
@@ -6587,7 +6770,7 @@ async function viewAdmin(c) {
           <td>${esc(u.role||'pending')}</td>
           <td>
             <select onchange="changeRole('${u.id}', this.value)" class="input" style="width:auto">
-              ${['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','pending']
+              ${['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','pending']
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
