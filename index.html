@@ -1858,7 +1858,7 @@ async function printProgramPatientReport(collectionName,patientId,sections,label
       const fundsSnap=await db.collection('contracts').doc(patientId).collection('funds').orderBy('createdAt','asc').get({source:'server'});
       const funds=fundsSnap.docs.map(doc=>({id:doc.id,data:doc.data()}));
       const balance=funds.reduce((sum,item)=>sum+(item.data.kind==='funding'?Number(item.data.amount||0):-Number(item.data.amount||0)),0);
-      fundsHtml=`<section><h3>Contract account · Balance KES ${Math.abs(balance).toLocaleString()} ${balance<0?'owed':'available'}</h3>${printReportRows(funds)}</section>`;
+      fundsHtml=`<section><h3>Contract account · Balance KES ${Math.abs(balance).toLocaleString()} ${balance<0?'owed':'available'}</h3>${printReportRows(funds,{},false)}</section>`;
     }
     const profile=Object.entries(patient)
       .filter(([key,value])=>!['createdBy','createdAt'].includes(key)&&value!=null&&value!=='')
