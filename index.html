@@ -391,7 +391,26 @@ function doLogin() {
 
 function doLogout() { auth.signOut(); }
 
+async function readStaffProfile(user) {
+  const ref = db.collection('users').doc(user.uid);
+  const current = await ref.get({ source: 'server' });
+  if (current.exists) return current.data();
+  if (auth.currentUser?.uid !== user.uid) return null;
+
+  // Recheck before onboarding so a concurrent role assignment wins.
+  return db.runTransaction(async transaction => {
+    const latest = await transaction.get(ref);
+    if (latest.exists) return latest.data();
+    if (auth.currentUser?.uid !== user.uid) return null;
+    const profile = { email: user.email || '', name: user.email || '', role: 'pending' };
+    transaction.set(ref, profile);
+    return profile;
+  });
+}
+
+let authRequest = 0;
 auth.onAuthStateChanged(async (user) => {
+  const request = ++authRequest;
   if (!user) {
     CURRENT_USER = null;
     ++viewRequest;
@@ -402,32 +421,26 @@ auth.onAuthStateChanged(async (user) => {
   }
   let profile;
   try {
-    const ref = db.collection('users').doc(user.uid);
-    const doc = await ref.get();
-    if (auth.currentUser?.uid !== user.uid) return;
-    profile = doc.data();
-    if (!doc.exists) {
-      profile = { email: user.email, name: user.email, role: 'pending' };
-      await ref.set(profile);
-    }
+    profile = await readStaffProfile(user);
   } catch (error) {
-    if (auth.currentUser?.uid !== user.uid) return;
+    if (request !== authRequest || auth.currentUser?.uid !== user.uid) return;
     console.error('Staff profile could not load:', error);
     await auth.signOut();
     pinProgress();
     pinShowError('Could not open your staff profile. Try again.');
     return;
   }
-  if (auth.currentUser?.uid !== user.uid) return;
+  if (!profile || request !== authRequest || auth.currentUser?.uid !== user.uid) return;
   pinProgress();
 
-  CURRENT_USER = { uid: user.uid, email: user.email, ...profile };
+  CURRENT_USER = { ...profile, uid: user.uid, email: user.email || profile.email || '' };
   document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appScreen').classList.remove('hidden');
   document.getElementById('currentUser').textContent = CURRENT_USER.name || CURRENT_USER.email;
   document.getElementById('currentRole').textContent = CURRENT_USER.role;
 
   if (CURRENT_USER.role === 'pending') {
+    document.getElementById('navTabs').replaceChildren();
     document.getElementById('mainContent').innerHTML =
       '<div class="card p-6 text-center"><h2 class="text-xl font-bold mb-2">Account Pending</h2>' +
       '<p class="text-gray-600">Your account is created but no role has been assigned yet. ' +
