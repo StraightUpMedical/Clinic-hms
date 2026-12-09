@@ -726,6 +726,7 @@ async function viewContracts(container) {
     <div><h2 class="text-xl font-bold">Contract Patients</h2>
       <p class="text-sm text-gray-600">Contract registrations and clinic records are kept separately from general patients.</p></div>
     <p role="status" id="contractsStatus" class="text-sm">Loading contract patients…</p>
+    <div id="contractCompanyTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="Contract companies"></div>
     <label class="label">Contract patient <select class="input" id="contractPatient"><option value="">Choose a patient</option></select></label>
     ${mayRegister ? `<details class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a contract patient</summary>
@@ -746,21 +747,60 @@ async function viewContracts(container) {
   container.replaceChildren(panel);
   const status = panel.querySelector('#contractsStatus');
   const picker = panel.querySelector('#contractPatient');
+  const companyTabs = panel.querySelector('#contractCompanyTabs');
   const details = panel.querySelector('#contractDetails');
   const registration = panel.querySelector('#contractRegistration');
   const active = () => panel.isConnected && auth.currentUser?.uid === uid;
   let selectionVersion = 0;
+  let contractPatients = [];
+  let activeCompany = '*';
+
+  function companyNames() {
+    return [...new Set(contractPatients.map(patient => String(patient.contractName || '').trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  function renderCompanyTabs() {
+    const companies = companyNames();
+    if (activeCompany !== '*' && !companies.includes(activeCompany)) activeCompany = '*';
+    const tabs = [['*', 'All companies'], ...companies.map(name => [name, name])];
+    companyTabs.replaceChildren(...tabs.map(([key, label]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(activeCompany === key));
+      button.className = `btn ${activeCompany === key ? 'btn-primary' : 'btn-secondary'} whitespace-nowrap`;
+      button.textContent = label;
+      button.onclick = () => {
+        activeCompany = key;
+        renderCompanyTabs();
+        renderPatientOptions();
+        details.replaceChildren();
+      };
+      return button;
+    }));
+  }
+
+  function renderPatientOptions(selected = '') {
+    const visiblePatients = contractPatients.filter(patient => activeCompany === '*' || patient.contractName === activeCompany);
+    picker.replaceChildren(new Option('Choose a patient', ''));
+    visiblePatients.forEach(patient => {
+      picker.add(new Option(
+        `${patient.lastName || ''}, ${patient.firstName || ''}${patient.memberRef ? ' · ' + patient.memberRef : ''}`,
+        patient.id
+      ));
+    });
+    picker.value = visiblePatients.some(patient => patient.id === selected) ? selected : '';
+    status.textContent = visiblePatients.length ? '' :
+      (activeCompany === '*' ? 'No contract patients registered.' : `No contract patients registered for ${activeCompany}.`);
+  }
 
   async function loadPatients(selected = '') {
     const snapshot = await contracts.orderBy('lastName').get({source:'server'});
     if (!active()) return;
-    picker.replaceChildren(new Option('Choose a patient', ''));
-    snapshot.forEach(doc => {
-      const data = doc.data();
-      picker.add(new Option(`${data.lastName || ''}, ${data.firstName || ''}${data.memberRef ? ' · ' + data.memberRef : ''}`, doc.id));
-    });
-    picker.value = selected;
-    status.textContent = snapshot.empty ? 'No contract patients registered.' : '';
+    contractPatients = snapshot.docs.map(doc => ({id:doc.id, ...doc.data()}));
+    renderCompanyTabs();
+    renderPatientOptions(selected);
   }
 
   async function loadRecord() {
@@ -890,6 +930,7 @@ async function viewContracts(container) {
         createdAt:firebase.firestore.FieldValue.serverTimestamp()
       });
       registration.reset();
+      activeCompany = values.contractName.trim();
       status.textContent = 'Contract patient registered.';
       await loadPatients(ref.id).then(loadRecord).catch(() => { status.textContent = 'Registered. Reopen Contract Patients to refresh.'; });
     } catch { status.textContent = 'Could not register the contract patient. Check permissions and connection.'; }
