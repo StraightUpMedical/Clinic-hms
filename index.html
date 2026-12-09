@@ -1452,8 +1452,9 @@ async function apptPostponeModal(id) {
       '<label class="label">New date<input id="appt_postpone_date" type="date" class="input" min="'+todayStr()+'" value="'+esc(appt.date||todayStr())+'"></label>'+
       '<label class="label">New time<input id="appt_postpone_time" type="time" class="input" value="'+esc(appt.time||'09:00')+'"></label></div>'+
       '<div class="flex justify-end gap-2 mt-4"><button type="button" onclick="closeModal()" class="btn btn-secondary">Keep appointment</button>'+
-      '<button type="button" onclick="apptPostponeSave(\\''+esc(id)+'\\')" class="btn btn-primary">Save new date</button></div>'
+      '<button type="button" id="apptPostponeSaveButton" class="btn btn-primary">Save new date</button></div>'
     );
+    document.getElementById('apptPostponeSaveButton').onclick = () => apptPostponeSave(id);
   } catch (error) {
     console.error('Appointment could not be opened for postponement:', error);
     toast('Could not open appointment. Check the connection.', 'error');
