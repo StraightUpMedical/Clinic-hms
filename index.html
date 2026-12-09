@@ -1002,6 +1002,7 @@ async function viewMission(container) {
   let selectionVersion = 0;
   let missionPeople = [];
   let activeType = '*';
+  const schoolSyncStates = new Map();
 
   function renderTypeTabs() {
     typeTabs.querySelectorAll('[data-type]').forEach(button => {
@@ -1056,12 +1057,7 @@ async function viewMission(container) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result.ok) throw new Error(result.error || 'School copy could not be sent.');
-    await patients.doc(person.id).collection(sectionKey).doc(recordId).update({
-      schoolSyncStatus: 'synced',
-      schoolSyncRecordId: result.schoolRecordId,
-      schoolSyncAt: firebase.firestore.FieldValue.serverTimestamp(),
-      schoolSyncError: firebase.firestore.FieldValue.delete()
-    });
+    schoolSyncStates.set(recordId, 'synced');
   }
 
   async function retryStudentNote(person, sectionKey, recordId, button, feedback) {
@@ -1072,10 +1068,7 @@ async function viewMission(container) {
       feedback.textContent = 'Copied to the school Clinic Visits record.';
       await loadRecord();
     } catch {
-      await patients.doc(person.id).collection(sectionKey).doc(recordId).update({
-        schoolSyncStatus: 'failed',
-        schoolSyncError: 'School copy could not be sent.'
-      }).catch(() => {});
+      schoolSyncStates.set(recordId, 'failed');
       feedback.textContent = 'Saved in Clinic HMS. School copy failed; check the admission number and retry.';
       button.disabled = false;
     }
@@ -1110,9 +1103,10 @@ async function viewMission(container) {
         if (!active() || selectionVersion !== version) return;
         listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
           const item = doc.data();
-          const retryable = canSendToSchool(person, key) && section.write.includes(role) && item.createdBy === uid && ['pending','failed'].includes(item.schoolSyncStatus);
-          const syncLabel = item.schoolSyncStatus === 'synced' ? 'Copied to school records' :
-            retryable ? 'School copy pending' : '';
+          const syncState = schoolSyncStates.get(doc.id);
+          const retryable = canSendToSchool(person, key) && section.write.includes(role) && item.createdBy === uid && syncState === 'failed';
+          const syncLabel = syncState === 'synced' ? 'Copied to school records' :
+            retryable ? 'School copy failed' : '';
           return `<article class="border-b py-2">
             <p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p>
             <p class="whitespace-pre-wrap">${esc(item.note)}</p>
@@ -1140,8 +1134,7 @@ async function viewMission(container) {
           const syncToSchool = canSendToSchool(person, key);
           const entryRef = records.doc();
           await entryRef.set({
-            note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp(),
-            schoolSyncStatus: syncToSchool ? 'pending' : 'not-applicable'
+            note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()
           });
           form.reset();
           if (syncToSchool) {
@@ -1149,10 +1142,7 @@ async function viewMission(container) {
               await syncStudentNote(person, key, entryRef.id);
               feedback.textContent = 'Entry saved and copied to the school Clinic Visits record.';
             } catch {
-              await entryRef.update({
-                schoolSyncStatus: 'failed',
-                schoolSyncError: 'School copy could not be sent.'
-              }).catch(() => {});
+              schoolSyncStates.set(entryRef.id, 'failed');
               feedback.textContent = 'Entry saved in Clinic HMS. School copy failed; check the admission number and retry.';
             }
           } else if (person?.personType === 'student' && SCHOOL_SYNCABLE_SECTIONS.has(key) && !person.missionRef?.trim()) {
