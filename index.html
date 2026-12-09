@@ -1397,7 +1397,7 @@ function renderPatientRows(list) {
       <td>${esc(p.number || '—')}</td>
       <td><a href="#" onclick="openPatient('${p.id}');return false" class="text-blue-600 font-medium">${esc(patientName(p))}</a></td>
       <td>${esc(p.gender || '—')} / ${age}</td>
-      <td>${esc(p.Address || p.phone || '—')}</td>
+      <td>${esc(p.address || p.Address || p.phone || '—')}</td>
       <td>${esc(p.diagnosis || p.bloodGroup || '—')}</td>
       <td>${fmtDate(p.createdAt)}</td>
       <td><button onclick="openPatient('${p.id}')" class="text-blue-600 text-sm">Open</button></td>
@@ -1431,7 +1431,6 @@ async function newPatientModal() {
         </div>
                 <div><label class="label">Address</label><input id="pf_Address" class="input"></div>
         <div><label class="label">Provisional Diagnosis</label><input id="pf_diagnosis" class="input"></div>
-        <div class="col-span-2"><label class="label">Address</label><input id="pf_address" class="input"></div>
         <div><label class="label">Next of Kin</label><input id="pf_kin" class="input"></div>
         <div><label class="label">Next of Kin Phone</label><input id="pf_kinPhone" class="input"></div>
         <div class="col-span-2"><label class="label">Allergies</label><textarea id="pf_allergies" class="input" rows="2"></textarea></div>
@@ -1453,9 +1452,8 @@ async function savePatient(e) {
     lastName: document.getElementById('pf_lastName').value.trim(),
     age: document.getElementById('pf_age').value,
     gender: document.getElementById('pf_gender').value,
-    Address: document.getElementById('pf_Address').value.trim(),
+    address: document.getElementById('pf_Address').value.trim(),
     diagnosis: document.getElementById('pf_diagnosis').value.trim(),
-    address: document.getElementById('pf_address').value.trim(),
     kin: document.getElementById('pf_kin').value.trim(),
     kinPhone: document.getElementById('pf_kinPhone').value.trim(),
     allergies: document.getElementById('pf_allergies').value.trim(),
