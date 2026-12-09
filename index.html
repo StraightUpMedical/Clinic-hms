@@ -979,7 +979,12 @@ async function viewMission(container) {
         <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
         <label class="label">Last name <input class="input" name="lastName" maxlength="100" required></label>
         <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
-        <button type="submit" class="btn btn-primary">Register in Mission Employees & Students</button>
+        <label class="label">Person type
+          <select class="input" name="personType" required><option value="employee">Employee</option><option value="student">Student</option></select>
+        </label>
+        <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
+        <label class="label">Employee / student number <input class="input" name="missionRef" maxlength="100"></label>
+        <button type="submit" class="btn btn-primary">Register person</button>
       </form>
     </details>` : ''}
     <div id="missionDetails" class="space-y-4"></div>
