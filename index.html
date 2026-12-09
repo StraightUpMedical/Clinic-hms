@@ -605,7 +605,7 @@ async function viewSawyers(container) {
   const role = CURRENT_USER?.role;
   if (!uid || !NAV_ITEMS.find(item => item.key === 'sawyers').roles.includes(role)) return;
   const patients = db.collection('sawyers');
-  const mayRegister = ['admin','reception'].includes(role);
+  const mayRegister = ['admin','reception','doctor'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
     <h2 class="text-xl font-bold">Sawyers</h2>
     <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
@@ -724,7 +724,7 @@ async function viewSumGirls(container) {
   const role = CURRENT_USER?.role;
   if (!uid || !NAV_ITEMS.find(item => item.key === 'sumGirls').roles.includes(role)) return;
   const patients = db.collection('sumGirls');
-  const mayRegister = ['admin','reception'].includes(role);
+  const mayRegister = ['admin','reception','doctor'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
     <h2 class="text-xl font-bold">SUM Children Home Girls</h2>
     <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
@@ -845,7 +845,7 @@ async function viewContracts(container) {
   const role = CURRENT_USER?.role;
   if (!uid || !NAV_ITEMS.find(item => item.key === 'contracts').roles.includes(role)) return;
   const contracts = db.collection('contracts');
-  const mayRegister = ['admin','reception'].includes(role);
+  const mayRegister = ['admin','reception','doctor'].includes(role);
   const mayManageFunds = ['admin','cashier'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
     <div><h2 class="text-xl font-bold">Contract Patients</h2>
@@ -1088,7 +1088,7 @@ async function viewMission(container) {
   const role = CURRENT_USER?.role;
   if (!uid || !NAV_ITEMS.find(item => item.key === 'mission').roles.includes(role)) return;
   const patients = db.collection('missionPatients');
-  const mayRegister = ['admin','reception'].includes(role);
+  const mayRegister = ['admin','reception','doctor'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
     <h2 class="text-xl font-bold">Mission Employees & Students</h2>
     <p class="text-sm text-gray-600">Mission employee and student registrations with dedicated medical records.</p>
