@@ -134,7 +134,10 @@ async function schoolAccessToken(env) {
   return token.access_token;
 }
 async function schoolRequest(token, path, init = {}) {
-  const endpoint = path.startsWith(":")\n    ? `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents${path}`\n    : `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${path}`;\n  const response = await fetch(endpoint, {
+  const endpoint = path.startsWith(":")
+    ? `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents${path}`
+    : `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${path}`;
+  const response = await fetch(endpoint, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) }
   });
