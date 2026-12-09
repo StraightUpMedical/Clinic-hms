@@ -9,6 +9,13 @@ const WRITABLE_SECTIONS = {
   imaging: ["admin", "doctor", "radiology"],
   prescriptions: ["admin", "doctor", "pharmacy"]
 };
+const SECTION_LABELS = {
+  consultations: "Consultation",
+  triage: "Triage and vitals",
+  laboratory: "Laboratory",
+  imaging: "Imaging",
+  prescriptions: "Prescription"
+};
 let cachedSchoolToken = null;
 
 function json(data, status, origin) {
@@ -217,7 +224,6 @@ async function syncVisit(request, env, origin) {
   const createdDate = createdAt ? new Date(createdAt) : new Date();
   if (!Number.isFinite(createdDate.getTime())) createdDate.setTime(Date.now());
   const date = createdDate.toISOString().slice(0, 10);
-  const studentName = [fieldString(person, "firstName"), fieldString(person, "lastName")].filter(Boolean).join(" ");
   const staffName = fieldString(profile, "name") || fieldString(profile, "fullName") || "Clinic HMS staff";
   const schoolRecordId = `hms_${await sha256Hex(`${patientId}/${section}/${sourceRecordId}`)}`;
   const schoolDocName = `projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${SCHOOL_COLLECTION}/${schoolRecordId}`;
@@ -225,7 +231,7 @@ async function syncVisit(request, env, origin) {
     studentId: stringValue(studentId),
     date: stringValue(date),
     doctor: stringValue(staffName),
-    condition: stringValue(section),
+    condition: stringValue(SECTION_LABELS[section]),
     complaint: stringValue(note),
     diagnosis: stringValue(""),
     medication: stringValue(""),
@@ -234,10 +240,9 @@ async function syncVisit(request, env, origin) {
     referredTo: stringValue("None"),
     timeBack: stringValue(""),
     parentContacted: { booleanValue: false },
-    recordedBy: stringValue(`Clinic HMS (${claims.sub})`),
+    recordedBy: stringValue("Clinic HMS"),
     source: stringValue("Clinic HMS Mission"),
     sourceRecordId: stringValue(sourceRecordId),
-    missionStudentName: stringValue(studentName),
     createdAt: timestampValue(new Date().toISOString())
   };
   await schoolRequest(schoolToken, ":commit", {
