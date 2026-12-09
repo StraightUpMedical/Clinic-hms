@@ -476,6 +476,7 @@ const NAV_ITEMS = [
   { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception'] },
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
+  { key: 'sumGirls', label: 'SUM Children Home Girls', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'mission',        label: 'Mission Employees & Students', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
@@ -578,6 +579,7 @@ async function renderView(key) {
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') await viewSawyers(c);
+    else if (key === 'sumGirls') await viewSumGirls(c);
     else if (key === 'contracts') await viewContracts(c);
     else if (key === 'mission') await viewMission(c);
     else if (key === 'admin')       await viewAdmin(c);
@@ -706,7 +708,126 @@ async function viewSawyers(container) {
 }
 
 
- // ---------- CONTRACT PATIENTS ----------
+ const SUM_GIRLS_SECTIONS = {
+  appointments: {label:'Appointments', read:['admin','reception','doctor','nurse'], write:['admin','reception']},
+  consultations: {label:'Consultations', read:['admin','doctor','nurse'], write:['doctor']},
+  triage: {label:'Triage and vitals', read:['admin','doctor','nurse'], write:['nurse','doctor']},
+  laboratory: {label:'Lab orders and results', read:['admin','doctor','nurse','lab'], write:['doctor','lab']},
+  imaging: {label:'Imaging orders and results', read:['admin','doctor','nurse','radiology'], write:['doctor','radiology']},
+  prescriptions: {label:'Prescriptions and dispensing', read:['admin','doctor','nurse','pharmacy'], write:['doctor','pharmacy']},
+  billing: {label:'Billing', read:['admin','reception','cashier'], write:['admin','reception','cashier']}
+};
+
+async function viewSumGirls(container) {
+  const uid = auth.currentUser?.uid;
+  const role = CURRENT_USER?.role;
+  if (!uid || !NAV_ITEMS.find(item => item.key === 'sumGirls').roles.includes(role)) return;
+  const patients = db.collection('sumGirls');
+  const mayRegister = ['admin','reception'].includes(role);
+  const panel = el(`<section class="card p-6 space-y-4">
+    <h2 class="text-xl font-bold">SUM Children Home Girls</h2>
+    <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
+    <p role="status" id="sumGirlsStatus" class="text-sm">Loading SUM Children Home Girls patients…</p>
+    <label class="label">SUM Children Home Girls patient <select class="input" id="sumGirlsPatient"><option value="">Choose a patient</option></select></label>
+    ${mayRegister ? `<details class="border rounded p-3">
+      <summary class="font-semibold cursor-pointer">Register a SUM Children Home Girls patient</summary>
+      <form id="sumGirlsRegistration" class="mt-3 space-y-2">
+        <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
+        <label class="label">Last name <input class="input" name="lastName" maxlength="100" required></label>
+        <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
+        <button type="submit" class="btn btn-primary">Register in SUM Children Home Girls</button>
+      </form>
+    </details>` : ''}
+    <div id="sumGirlsDetails" class="space-y-4"></div>
+  </section>`);
+  container.replaceChildren(panel);
+  const status = panel.querySelector('#sumGirlsStatus');
+  const picker = panel.querySelector('#sumGirlsPatient');
+  const details = panel.querySelector('#sumGirlsDetails');
+  const registration = panel.querySelector('#sumGirlsRegistration');
+  const active = () => panel.isConnected && auth.currentUser?.uid === uid;
+  let selectionVersion = 0;
+
+  async function loadPatients(selected = '') {
+    const snapshot = await patients.orderBy('lastName').get({source:'server'});
+    if (!active()) return;
+    picker.replaceChildren(new Option('Choose a patient', ''));
+    snapshot.forEach(doc => {
+      const data = doc.data();
+      picker.add(new Option([data.firstName,data.lastName,data.dob].filter(Boolean).join(' '),doc.id));
+    });
+    picker.value = selected;
+    status.textContent = snapshot.empty ? 'No SUM Children Home Girls patients registered.' : '';
+  }
+
+  async function loadRecord() {
+    const id = picker.value;
+    const version = ++selectionVersion;
+    details.replaceChildren();
+    if (!id) return;
+    const sections = Object.entries(SUM_GIRLS_SECTIONS).filter(([,section]) => section.read.includes(role));
+    await Promise.all(sections.map(async ([key,section]) => {
+      const records = patients.doc(id).collection(key);
+      const card = el(`<section class="border rounded p-3"><h3 class="font-semibold">${section.label}</h3>
+        <div class="mt-2 text-sm" aria-live="polite">Loading…</div>${section.write.includes(role) ? `
+        <form class="mt-3 space-y-2"><label class="label">New entry <textarea class="input" name="note" maxlength="5000" required></textarea></label>
+        <button class="btn btn-secondary" type="submit">Save entry</button><p class="text-sm" role="status"></p></form>` : ''}</section>`);
+      details.append(card);
+      const listing = card.querySelector('[aria-live]');
+      async function refresh() {
+        const snapshot = await records.orderBy('createdAt','desc').limit(50).get({source:'server'});
+        if (!active() || selectionVersion !== version) return;
+        listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
+          const item = doc.data();
+          return `<article class="border-b py-2"><p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p><p class="whitespace-pre-wrap">${esc(item.note)}</p></article>`;
+        }).join('');
+      }
+      const form = card.querySelector('form');
+      if (form) form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const feedback = form.querySelector('[role="status"]');
+        const note = form.elements.note.value.trim();
+        if (!active() || selectionVersion !== version || !note || button.disabled) return;
+        button.disabled = true;
+        try {
+          await records.add({note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+          form.reset();
+          feedback.textContent = 'Entry saved.';
+          await refresh().catch(() => { feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.'; });
+        } catch { feedback.textContent = 'Could not save the entry. Check your permissions and connection.'; }
+        finally { button.disabled = false; }
+      };
+      await refresh().catch(() => { listing.textContent = 'Could not load entries.'; });
+    }));
+  }
+
+  picker.onchange = loadRecord;
+  if (registration) registration.onsubmit = async event => {
+    event.preventDefault();
+    const button = registration.querySelector('button');
+    const {firstName,lastName,dob} = Object.fromEntries(new FormData(registration));
+    if (!active() || button.disabled || !firstName.trim() || !lastName.trim()) return;
+    button.disabled = true;
+    try {
+      const ref = await patients.add({firstName:firstName.trim(),lastName:lastName.trim(),dob,createdBy:uid,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+      registration.reset();
+      status.textContent = 'Patient registered in SUM Children Home Girls.';
+      await loadPatients(ref.id).then(loadRecord).catch(() => { status.textContent = 'Patient registered. Reopen SUM Children Home Girls to refresh.'; });
+    } catch { status.textContent = 'Could not register the patient. Check your permissions and connection.'; }
+    finally { button.disabled = false; }
+  };
+  await loadPatients().catch(() => {
+    if (!active()) return;
+    if (registration) registration.closest('details').hidden = true;
+    picker.disabled = true;
+    status.textContent = 'SUM Children Home Girls records are unavailable.';
+  });
+}
+
+
+ 
+// ---------- CONTRACT PATIENTS ----------
 const CONTRACT_SECTIONS = {
   appointments: {label:'Appointments', read:['admin','reception','doctor','nurse'], write:['admin','reception']},
   consultations: {label:'Consultations', read:['admin','doctor','nurse'], write:['doctor']},
