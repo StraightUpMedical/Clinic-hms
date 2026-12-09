@@ -6862,7 +6862,7 @@ async function saveStaffPinReset(encodedEmail) {
   const email = decodeURIComponent(encodedEmail);
   const pin = document.getElementById('staffPinNew')?.value || '';
   const confirmPin = document.getElementById('staffPinConfirm')?.value || '';
-  if (!/^\\d{4}$/.test(pin)) return toast('Enter a 4-digit PIN', 'error');
+  if (!/^\d{4}$/.test(pin)) return toast('Enter a 4-digit PIN', 'error');
   if (pin !== confirmPin) return toast('The PINs do not match', 'error');
 
   try {
