@@ -134,7 +134,7 @@ async function schoolAccessToken(env) {
   return token.access_token;
 }
 async function schoolRequest(token, path, init = {}) {
-  const response = await fetch(`https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${path}`, {
+  const endpoint = path.startsWith(":")\n    ? `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents${path}`\n    : `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${path}`;\n  const response = await fetch(endpoint, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init.headers || {}) }
   });
@@ -188,7 +188,7 @@ async function syncVisit(request, env, origin) {
   }
 
   const schoolToken = await schoolAccessToken(env);
-  const query = await schoolRequest(schoolToken, "documents:runQuery", {
+  const query = await schoolRequest(schoolToken, ":runQuery", {
     method: "POST",
     body: JSON.stringify({
       structuredQuery: {
@@ -237,7 +237,7 @@ async function syncVisit(request, env, origin) {
     missionStudentName: stringValue(studentName),
     createdAt: timestampValue(new Date().toISOString())
   };
-  await schoolRequest(schoolToken, "documents:commit", {
+  await schoolRequest(schoolToken, ":commit", {
     method: "POST",
     body: JSON.stringify({
       writes: [{
