@@ -6819,7 +6819,7 @@ async function viewAdmin(c) {
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
-          <td>${u.email ? `<button onclick="openStaffPinReset('${encodeURIComponent(u.email)}','${encodeURIComponent(u.name||u.email)}')" class="btn btn-secondary text-sm">Reset PIN</button>` : '—'}</td>
+          <td>${u.email ? `<button onclick="openStaffPinReset('${encodeURIComponent(u.email).replace(/'/g, '%27')}','${encodeURIComponent(u.name||u.email).replace(/'/g, '%27')}')" class="btn btn-secondary text-sm">Reset PIN</button>` : '—'}</td>
         </tr>`).join('')}
       </tbody></table>
     </div>
