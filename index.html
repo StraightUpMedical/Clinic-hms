@@ -6809,7 +6809,7 @@ async function viewAdmin(c) {
     <div class="card p-4 mb-4">
       <h3 class="font-semibold mb-2">Staff & Roles</h3>
       <p class="text-xs text-gray-500 mb-3">To add staff: Firebase Console → Authentication → Users → Add user. Then assign a role here.</p>
-      <table><thead><tr><th>Name / Email</th><th>Role</th><th>Change role</th></tr></thead><tbody>
+      <table><thead><tr><th>Name / Email</th><th>Role</th><th>Change role</th><th>PIN access</th></tr></thead><tbody>
         ${users.map(u => `<tr>
           <td>${esc(u.name||u.email||u.id)}<br><span class="text-xs text-gray-500">${esc(u.email||'')}</span></td>
           <td>${esc(u.role||'pending')}</td>
@@ -6819,6 +6819,7 @@ async function viewAdmin(c) {
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
+          <td>${u.email ? `<button onclick="openStaffPinReset('${encodeURIComponent(u.email)}','${encodeURIComponent(u.name||u.email)}')" class="btn btn-secondary text-sm">Reset PIN</button>` : '—'}</td>
         </tr>`).join('')}
       </tbody></table>
     </div>
@@ -6834,8 +6835,58 @@ async function viewAdmin(c) {
 }
 
 async function changeRole(uid, role) {
+  if (CURRENT_USER?.role !== 'admin') return toast('Only admins can change staff roles', 'error');
   await db.collection('users').doc(uid).update({ role });
   toast('Role updated', 'success');
+}
+
+function openStaffPinReset(encodedEmail, encodedName) {
+  if (CURRENT_USER?.role !== 'admin') return toast('Only admins can reset staff PINs', 'error');
+  const email = decodeURIComponent(encodedEmail);
+  const name = decodeURIComponent(encodedName);
+  openModal(`
+    <h3 class="text-xl font-bold mb-2">Reset staff PIN</h3>
+    <p class="text-sm text-gray-600 mb-4">Set a new 4-digit PIN for <b>${esc(name)}</b> (${esc(email)}). The old PIN is not needed.</p>
+    <label class="block text-sm font-medium mb-1" for="staffPinNew">New PIN</label>
+    <input id="staffPinNew" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" class="input mb-3" placeholder="4 digits">
+    <label class="block text-sm font-medium mb-1" for="staffPinConfirm">Confirm new PIN</label>
+    <input id="staffPinConfirm" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" class="input mb-4" placeholder="Enter it again">
+    <div class="flex justify-end gap-2">
+      <button onclick="closeModal()" class="btn btn-secondary">Cancel</button>
+      <button onclick="saveStaffPinReset('${encodeURIComponent(email)}')" class="btn btn-primary">Save new PIN</button>
+    </div>`, 'max-w-md');
+}
+
+async function saveStaffPinReset(encodedEmail) {
+  if (CURRENT_USER?.role !== 'admin') return toast('Only admins can reset staff PINs', 'error');
+  const email = decodeURIComponent(encodedEmail);
+  const pin = document.getElementById('staffPinNew')?.value || '';
+  const confirmPin = document.getElementById('staffPinConfirm')?.value || '';
+  if (!/^\\d{4}$/.test(pin)) return toast('Enter a 4-digit PIN', 'error');
+  if (pin !== confirmPin) return toast('The PINs do not match', 'error');
+
+  try {
+    const pinCodes = db.collection('pinCodes');
+    const matches = await pinCodes.where('email', '==', email).get();
+    const source = matches.docs.find(d => typeof d.data().password === 'string' && d.data().password.length);
+    if (!source) return toast('No existing PIN login is configured for this account', 'error');
+
+    const newRef = pinCodes.doc(pin);
+    const target = await newRef.get();
+    if (target.exists && target.data().email !== email) {
+      return toast('That PIN is already assigned to another account. Choose a different PIN.', 'error');
+    }
+
+    const batch = db.batch();
+    batch.set(newRef, { email, password: source.data().password });
+    matches.docs.forEach(d => { if (d.id !== pin) batch.delete(d.ref); });
+    await batch.commit();
+    closeModal();
+    toast('PIN reset. The staff member can sign in with the new PIN.', 'success');
+  } catch (error) {
+    console.error('Staff PIN reset failed:', error);
+    toast('Could not reset PIN. Check your admin access and connection.', 'error');
+  }
 }
   // ============================================================
 // AUTO-LOGOUT AFTER INACTIVITY
