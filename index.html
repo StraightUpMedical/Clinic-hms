@@ -476,6 +476,7 @@ const NAV_ITEMS = [
   { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception'] },
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
+  { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
 ];
 
@@ -559,7 +560,7 @@ async function renderView(key) {
     const c = document.getElementById('mainContent');
   c.innerHTML = '<div class="text-center py-10 text-gray-500">Loading…</div>';
   try {
-    if (key !== 'dashboard' && key !== 'sawyers') await startupCache;
+    if (key !== 'dashboard' && key !== 'sawyers' && key !== 'contracts') await startupCache;
     if (request !== viewRequest) return;
     if (key === 'dashboard')    await viewDashboard(c);
     else if (key === 'patients')    await viewPatients(c);
@@ -576,6 +577,7 @@ async function renderView(key) {
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') await viewSawyers(c);
+    else if (key === 'contracts') await viewContracts(c);
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
     console.error(e);
@@ -698,6 +700,206 @@ async function viewSawyers(container) {
     if (registration) registration.closest('details').hidden = true;
     picker.disabled = true;
     status.textContent = 'Sawyers records are unavailable.';
+  });
+}
+
+
+ // ---------- CONTRACT PATIENTS ----------
+const CONTRACT_SECTIONS = {
+  appointments: {label:'Appointments', read:['admin','reception','doctor','nurse'], write:['admin','reception']},
+  consultations: {label:'Consultations', read:['admin','doctor','nurse'], write:['doctor']},
+  triage: {label:'Triage and vitals', read:['admin','doctor','nurse'], write:['nurse','doctor']},
+  laboratory: {label:'Lab orders and results', read:['admin','doctor','nurse','lab'], write:['doctor','lab']},
+  imaging: {label:'Imaging orders and results', read:['admin','doctor','nurse','radiology'], write:['doctor','radiology']},
+  prescriptions: {label:'Prescriptions and dispensing', read:['admin','doctor','nurse','pharmacy'], write:['doctor','pharmacy']},
+  billing: {label:'Billing notes', read:['admin','reception','cashier'], write:['admin','cashier']}
+};
+
+async function viewContracts(container) {
+  const uid = auth.currentUser?.uid;
+  const role = CURRENT_USER?.role;
+  if (!uid || !NAV_ITEMS.find(item => item.key === 'contracts').roles.includes(role)) return;
+  const contracts = db.collection('contracts');
+  const mayRegister = ['admin','reception'].includes(role);
+  const mayManageFunds = ['admin','cashier'].includes(role);
+  const panel = el(`<section class="card p-6 space-y-4">
+    <div><h2 class="text-xl font-bold">Contract Patients</h2>
+      <p class="text-sm text-gray-600">Contract registrations and clinic records are kept separately from general patients.</p></div>
+    <p role="status" id="contractsStatus" class="text-sm">Loading contract patients…</p>
+    <label class="label">Contract patient <select class="input" id="contractPatient"><option value="">Choose a patient</option></select></label>
+    ${mayRegister ? `<details class="border rounded p-3">
+      <summary class="font-semibold cursor-pointer">Register a contract patient</summary>
+      <form id="contractRegistration" class="mt-3 space-y-2">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
+          <label class="label">Last name <input class="input" name="lastName" maxlength="100" required></label>
+          <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
+          <label class="label">Contract / employer <input class="input" name="contractName" maxlength="120" required></label>
+          <label class="label">Member / reference number <input class="input" name="memberRef" maxlength="80"></label>
+          <label class="label">Contract expiry <input class="input" name="contractExpiry" type="date"></label>
+        </div>
+        <button type="submit" class="btn btn-primary">Register contract patient</button>
+      </form>
+    </details>` : ''}
+    <div id="contractDetails" class="space-y-4"></div>
+  </section>`);
+  container.replaceChildren(panel);
+  const status = panel.querySelector('#contractsStatus');
+  const picker = panel.querySelector('#contractPatient');
+  const details = panel.querySelector('#contractDetails');
+  const registration = panel.querySelector('#contractRegistration');
+  const active = () => panel.isConnected && auth.currentUser?.uid === uid;
+  let selectionVersion = 0;
+
+  async function loadPatients(selected = '') {
+    const snapshot = await contracts.orderBy('lastName').get({source:'server'});
+    if (!active()) return;
+    picker.replaceChildren(new Option('Choose a patient', ''));
+    snapshot.forEach(doc => {
+      const data = doc.data();
+      picker.add(new Option(`${data.lastName || ''}, ${data.firstName || ''}${data.memberRef ? ' · ' + data.memberRef : ''}`, doc.id));
+    });
+    picker.value = selected;
+    status.textContent = snapshot.empty ? 'No contract patients registered.' : '';
+  }
+
+  async function loadRecord() {
+    const id = picker.value;
+    const version = ++selectionVersion;
+    details.replaceChildren();
+    if (!id) return;
+    const patientDoc = await contracts.doc(id).get({source:'server'});
+    if (!active() || selectionVersion !== version || !patientDoc.exists) return;
+    const patient = patientDoc.data();
+    const heading = el(`<section class="card p-4 space-y-3">
+      <div><h3 class="text-lg font-semibold">${esc(patient.firstName)} ${esc(patient.lastName)}</h3>
+        <p class="text-sm text-gray-600">${esc(patient.contractName || 'Contract')} · Member / reference: ${esc(patient.memberRef || '—')} · Expires: ${esc(patient.contractExpiry || '—')}</p>
+        <p class="text-xs text-gray-500">This registration and its care records are separate from the general Patients list.</p></div>
+      <div id="contractFunds"></div>
+    </section>`);
+    details.append(heading);
+    if (mayManageFunds) await loadFunds(id, heading.querySelector('#contractFunds'), version);
+    else heading.querySelector('#contractFunds').innerHTML = '<p class="text-sm text-gray-500">Funds and account balance are available to finance staff.</p>';
+
+    const sections = Object.entries(CONTRACT_SECTIONS).filter(([,section]) => section.read.includes(role));
+    await Promise.all(sections.map(async ([key,section]) => {
+      const records = contracts.doc(id).collection(key);
+      const card = el(`<section class="border rounded p-3"><h3 class="font-semibold">${section.label}</h3>
+        <div class="mt-2 text-sm" aria-live="polite">Loading…</div>${section.write.includes(role) ? `
+        <form class="mt-3 space-y-2"><label class="label">New entry <textarea class="input" name="note" maxlength="5000" required></textarea></label>
+        <button class="btn btn-secondary" type="submit">Save entry</button><p class="text-sm" role="status"></p></form>` : ''}</section>`);
+      details.append(card);
+      const listing = card.querySelector('[aria-live]');
+      async function refresh() {
+        const snapshot = await records.orderBy('createdAt','desc').limit(50).get({source:'server'});
+        if (!active() || selectionVersion !== version) return;
+        listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
+          const item = doc.data();
+          return `<article class="border-b py-2"><p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p><p class="whitespace-pre-wrap">${esc(item.note)}</p></article>`;
+        }).join('');
+      }
+      const form = card.querySelector('form');
+      if (form) form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const feedback = form.querySelector('[role="status"]');
+        const note = form.elements.note.value.trim();
+        if (!active() || selectionVersion !== version || !note || button.disabled) return;
+        button.disabled = true;
+        try {
+          await records.add({note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+          form.reset();
+          feedback.textContent = 'Entry saved.';
+          await refresh().catch(() => { feedback.textContent = 'Entry saved. Reopen this patient to refresh.'; });
+        } catch { feedback.textContent = 'Could not save the entry. Check permissions and connection.'; }
+        finally { button.disabled = false; }
+      };
+      await refresh().catch(() => { listing.textContent = 'Could not load entries.'; });
+    }));
+  }
+
+  async function loadFunds(contractId, host, version) {
+    const funds = contracts.doc(contractId).collection('funds');
+    host.innerHTML = '<p class="text-sm">Loading account…</p>';
+    try {
+      const snapshot = await funds.orderBy('createdAt','desc').get({source:'server'});
+      if (!active() || selectionVersion !== version) return;
+      const entries = snapshot.docs.map(doc => ({id:doc.id,...doc.data()}));
+      const balance = entries.reduce((sum,item) => sum + (item.kind === 'funding' ? item.amount : -item.amount), 0);
+      const balanceLabel = balance > 0 ? 'Funds available' : balance < 0 ? 'Debt owed' : 'Funds balance';
+      const shownBalance = Math.abs(balance);
+      host.innerHTML = `<section class="rounded-xl border border-teal-200 bg-teal-50 p-4 space-y-3">
+        <div class="flex flex-wrap items-end justify-between gap-2">
+          <div><h3 class="font-semibold">Finance account</h3><p class="text-sm text-gray-600">${balanceLabel}</p></div>
+          <strong class="text-xl ${balance < 0 ? 'text-red-700' : 'text-teal-800'}">KES ${shownBalance.toLocaleString()}</strong>
+        </div>
+        <p class="text-xs text-gray-600">Charges subtract from available funds automatically. Any amount below zero appears as debt owed.</p>
+        ${entries.length ? `<div class="overflow-x-auto"><table><thead><tr><th>Date</th><th>Entry</th><th>Amount (KES)</th><th>By</th></tr></thead><tbody>
+          ${entries.slice(0,100).map(item => `<tr><td>${esc(fmtDate(item.createdAt))}</td><td>${item.kind === 'charge' ? 'Charge' : 'Funds added'} · ${esc(item.note)}</td><td class="${item.kind === 'charge' ? 'text-red-700' : 'text-teal-800'}">${item.kind === 'charge' ? '−' : '+'}${item.amount.toLocaleString()}</td><td>${esc(item.createdByName || '')}</td></tr>`).join('')}
+        </tbody></table></div>` : '<p class="text-sm text-gray-500">No account entries yet.</p>'}
+        <form id="contractFundsForm" class="grid grid-cols-1 md:grid-cols-4 gap-2 border-t border-teal-200 pt-3">
+          <label class="label">Entry type <select class="input" name="kind"><option value="funding">Add funds</option><option value="charge">Charge account</option></select></label>
+          <label class="label">Amount (KES) <input class="input" type="number" name="amount" min="1" step="1" required></label>
+          <label class="label md:col-span-2">Reason / reference <input class="input" name="note" maxlength="250" required></label>
+          <div class="md:col-span-4 flex items-center justify-between gap-2"><p role="status" class="text-sm"></p><button class="btn btn-primary" type="submit">Post account entry</button></div>
+        </form>
+      </section>`;
+      const form = host.querySelector('#contractFundsForm');
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const feedback = form.querySelector('[role="status"]');
+        const amount = Number(form.elements.amount.value);
+        const kind = form.elements.kind.value;
+        const note = form.elements.note.value.trim();
+        if (!active() || selectionVersion !== version || button.disabled) return;
+        if (!Number.isSafeInteger(amount) || amount <= 0 || !note || !['funding','charge'].includes(kind)) {
+          feedback.textContent = 'Enter a whole KES amount and a reason.';
+          return;
+        }
+        button.disabled = true;
+        try {
+          await funds.add({
+            kind, amount, note, createdBy:uid,
+            createdByName:CURRENT_USER.name || CURRENT_USER.email || '',
+            createdAt:firebase.firestore.FieldValue.serverTimestamp()
+          });
+          form.reset();
+          feedback.textContent = kind === 'charge' ? 'Charge posted and funds balance reduced.' : 'Funds added.';
+          await loadFunds(contractId, host, version);
+        } catch { feedback.textContent = 'Could not post the account entry. Check permissions and connection.'; }
+        finally { if (button.isConnected) button.disabled = false; }
+      };
+    } catch {
+      if (active() && selectionVersion === version) host.textContent = 'Finance account is unavailable.';
+    }
+  }
+
+  picker.onchange = loadRecord;
+  if (registration) registration.onsubmit = async event => {
+    event.preventDefault();
+    const button = registration.querySelector('button');
+    const values = Object.fromEntries(new FormData(registration));
+    if (!active() || button.disabled || !values.firstName.trim() || !values.lastName.trim() || !values.contractName.trim()) return;
+    button.disabled = true;
+    try {
+      const ref = await contracts.add({
+        firstName:values.firstName.trim(), lastName:values.lastName.trim(), dob:values.dob,
+        contractName:values.contractName.trim(), memberRef:values.memberRef.trim(),
+        contractExpiry:values.contractExpiry, createdBy:uid,
+        createdAt:firebase.firestore.FieldValue.serverTimestamp()
+      });
+      registration.reset();
+      status.textContent = 'Contract patient registered.';
+      await loadPatients(ref.id).then(loadRecord).catch(() => { status.textContent = 'Registered. Reopen Contract Patients to refresh.'; });
+    } catch { status.textContent = 'Could not register the contract patient. Check permissions and connection.'; }
+    finally { button.disabled = false; }
+  };
+  await loadPatients().catch(() => {
+    if (!active()) return;
+    if (registration) registration.closest('details').hidden = true;
+    picker.disabled = true;
+    status.textContent = 'Contract patient records are unavailable.';
   });
 }
 
