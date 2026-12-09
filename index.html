@@ -647,6 +647,7 @@ async function viewSawyers(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    appendProgramReportButton(details,'sawyers',id,SAWYERS_SECTIONS,'Sawyers');
     const sections = Object.entries(SAWYERS_SECTIONS).filter(([,section]) => section.read.includes(role));
     await Promise.all(sections.map(async ([key,section]) => {
       const records = patients.doc(id).collection(key);
@@ -765,6 +766,7 @@ async function viewSumGirls(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    appendProgramReportButton(details,'sumGirls',id,SUM_GIRLS_SECTIONS,'SUM Children Home Girls');
     const sections = Object.entries(SUM_GIRLS_SECTIONS).filter(([,section]) => section.read.includes(role));
     await Promise.all(sections.map(async ([key,section]) => {
       const records = patients.doc(id).collection(key);
@@ -931,6 +933,7 @@ async function viewContracts(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    appendProgramReportButton(details,'contracts',id,CONTRACT_SECTIONS,'Contract Patient');
     const patientDoc = await contracts.doc(id).get({source:'server'});
     if (!active() || selectionVersion !== version || !patientDoc.exists) return;
     const patient = patientDoc.data();
@@ -1209,6 +1212,7 @@ async function viewMission(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    appendProgramReportButton(details,'missionPatients',id,MISSION_SECTIONS,'Mission Employee or Student');
     const person = missionPeople.find(item => item.id === id);
     const sections = Object.entries(MISSION_SECTIONS).filter(([,section]) => section.read.includes(role));
     await Promise.all(sections.map(async ([key,section]) => {
@@ -1525,7 +1529,7 @@ async function openPatient(patientId) {
       <button onclick="closeModal();goPayment('${patientId}')" class="btn btn-primary text-sm">+ Payment</button>
       <button onclick="closeModal();goPatientInvoices('${patientId}')" class="btn btn-secondary text-sm">📄 Invoices</button>
       <button onclick="printPatientCard('${patientId}')" class="btn btn-secondary text-sm">🆔 ID Card</button>
-      <button onclick="printElement('#printArea')" class="btn btn-secondary text-sm">🖨 Print Record</button>
+      <button onclick="printPatientReport('${patientId}')" class="btn btn-secondary text-sm">🖨 Print Full Report</button>
     </div>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
   <div class="card p-3">
@@ -1555,6 +1559,136 @@ const bpArr = vitalsArr.map(v => {
   return { ...v, systolic: v.bp.split('/')[0] };
 });
 drawVitalsChart('vg_bp', bpArr, 'systolic', '#dc2626', 'Systolic BP', 'mmHg');
+}
+
+function printReportValue(value) {
+  if (value == null || value === '') return '—';
+  if (value?.toDate) return fmtDate(value);
+  if (Array.isArray(value)) return value.length
+    ? value.map(item => typeof item === 'object' && item !== null
+      ? Object.entries(item).map(([key,val]) => `${key}: ${printReportValue(val)}`).join(', ')
+      : printReportValue(item)).join('; ')
+    : '—';
+  if (typeof value === 'object') return Object.entries(value)
+    .map(([key,val]) => `${key}: ${printReportValue(val)}`).join('; ');
+  return String(value);
+}
+
+function printReportRows(records) {
+  if (!records.length) return '<p class="muted">No records recorded.</p>';
+  return `<table><thead><tr><th>Date</th><th>Record</th></tr></thead><tbody>${records.map(record => {
+    const data = record.data;
+    const date = data.createdAt || data.date || data.updatedAt;
+    const fields = Object.entries(data)
+      .filter(([key,value]) => !['patientId','createdAt','updatedAt','createdBy','updatedBy'].includes(key) && value != null && value !== '')
+      .map(([key,value]) => `<li><b>${esc(key.replace(/([A-Z])/g,' $1').replace(/^./,letter => letter.toUpperCase()))}:</b> ${esc(printReportValue(value))}</li>`)
+      .join('');
+    return `<tr><td>${esc(date ? fmtDate(date) : '—')}</td><td><ul>${fields || '<li>No details recorded.</li>'}</ul></td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function openReportWindow() {
+  const w = window.open('', '_blank', 'width=900,height=700');
+  if (!w) toast('Please allow pop-ups for this site to print', 'error');
+  return w;
+}
+
+async function printPatientReport(patientId) {
+  const printWindow = openReportWindow();
+  if (!printWindow) return;
+  try {
+    const collections = [
+      ['Appointments', 'appointments'], ['Clinic visits', 'visits'], ['Consultations', 'consultations'],
+      ['Vitals and triage', 'vitals'], ['Referrals', 'referrals'], ['Laboratory', 'labOrders'],
+      ['Radiology', 'radiologyOrders'], ['Prescriptions', 'prescriptions'], ['Orthopedics', 'orthoCases'],
+      ['Payments', 'payments'], ['Invoices', 'invoices']
+    ];
+    const [patientSnap, ...recordSnaps] = await Promise.all([
+      db.collection('patients').doc(patientId).get({source:'server'}),
+      ...collections.map(([,collection]) => db.collection(collection).where('patientId','==',patientId).get({source:'server'}))
+    ]);
+    if (!patientSnap.exists) throw new Error('Patient not found.');
+    const patient = {id:patientSnap.id,...patientSnap.data()};
+    const records = collections.map(([label],index) => ({
+      label,
+      rows: recordSnaps[index].docs.map(doc => ({id:doc.id,data:doc.data()}))
+        .sort((a,b) => {
+          const at=a.data.createdAt?.toDate ? a.data.createdAt.toDate() : new Date(a.data.createdAt || a.data.date || 0);
+          const bt=b.data.createdAt?.toDate ? b.data.createdAt.toDate() : new Date(b.data.createdAt || b.data.date || 0);
+          return at-bt;
+        })
+    }));
+    const total = records.reduce((sum,section) => sum + section.rows.length, 0);
+    const profile = [
+      ['Patient number',patient.number],['Gender',patient.gender],['Age',patient.age ? `${patient.age} years` : patient.dob],
+      ['Phone',patient.phone],['Address',patient.address],['Blood group',patient.bloodGroup],
+      ['Allergies',patient.allergies],['Chronic conditions',patient.chronic],
+      ['Provisional diagnosis',patient.diagnosis],['Next of kin',patient.kin],['Next of kin phone',patient.kinPhone]
+    ].filter(([,value]) => value != null && value !== '')
+      .map(([label,value]) => `<tr><th>${esc(label)}</th><td>${esc(printReportValue(value))}</td></tr>`).join('');
+    const content = `
+      <header class="report-head"><img src="logo.png" alt="StraightUpMedical"><div><h1>StraightUpMedical</h1><p>Individual Patient Medical Report</p></div></header>
+      <h2>${esc(patientName(patient))}</h2>
+      <p class="muted">Generated ${esc(new Date().toLocaleString())} · ${total} records and visits</p>
+      <h3>Patient details</h3><table><tbody>${profile || '<tr><td>No additional details recorded.</td></tr>'}</tbody></table>
+      ${records.map(section => `<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows)}</section>`).join('')}`;
+    printElement(content,printWindow);
+  } catch(error) {
+    printWindow.close();
+    console.error('Patient report could not be prepared:',error);
+    toast(error.message || 'Could not prepare this patient report.', 'error');
+  }
+}
+
+function appendProgramReportButton(container,collectionName,patientId,sections,label) {
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='btn btn-secondary text-sm';
+  button.textContent='🖨 Print Full Patient Report';
+  button.onclick=()=>printProgramPatientReport(collectionName,patientId,sections,label);
+  container.append(button);
+}
+
+async function printProgramPatientReport(collectionName,patientId,sections,label) {
+  const printWindow=openReportWindow();
+  if(!printWindow) return;
+  try {
+    const role=CURRENT_USER?.role;
+    const readable=Object.entries(sections).filter(([,section])=>section.read.includes(role));
+    const [patientSnap,...sectionSnaps]=await Promise.all([
+      db.collection(collectionName).doc(patientId).get({source:'server'}),
+      ...readable.map(([key])=>db.collection(collectionName).doc(patientId).collection(key).orderBy('createdAt','asc').get({source:'server'}))
+    ]);
+    if(!patientSnap.exists) throw new Error('Patient not found.');
+    const patient=patientSnap.data();
+    const name=`${patient.firstName||''} ${patient.lastName||''}`.trim()||patient.id||patientId;
+    const recordSections=readable.map(([key,section],index)=>({
+      label:section.label,
+      rows:sectionSnaps[index].docs.map(doc=>({id:doc.id,data:doc.data()}))
+    }));
+    let fundsHtml='';
+    if(collectionName==='contracts' && ['admin','cashier'].includes(role)) {
+      const fundsSnap=await db.collection('contracts').doc(patientId).collection('funds').orderBy('createdAt','asc').get({source:'server'});
+      const funds=fundsSnap.docs.map(doc=>({id:doc.id,data:doc.data()}));
+      const balance=funds.reduce((sum,item)=>sum+(item.data.kind==='funding'?Number(item.data.amount||0):-Number(item.data.amount||0)),0);
+      fundsHtml=`<section><h3>Contract account · Balance KES ${Math.abs(balance).toLocaleString()} ${balance<0?'owed':'available'}</h3>${printReportRows(funds)}</section>`;
+    }
+    const profile=Object.entries(patient)
+      .filter(([key,value])=>!['createdBy','createdAt'].includes(key)&&value!=null&&value!=='')
+      .map(([key,value])=>`<tr><th>${esc(key.replace(/([A-Z])/g,' $1').replace(/^./,letter=>letter.toUpperCase()))}</th><td>${esc(printReportValue(value))}</td></tr>`).join('');
+    const total=recordSections.reduce((sum,section)=>sum+section.rows.length,0);
+    const content=`
+      <header class="report-head"><img src="logo.png" alt="StraightUpMedical"><div><h1>StraightUpMedical</h1><p>${esc(label)} · Individual Patient Medical Report</p></div></header>
+      <h2>${esc(name)}</h2><p class="muted">Generated ${esc(new Date().toLocaleString())} · ${total} care records</p>
+      <h3>Registration details</h3><table><tbody>${profile||'<tr><td>No additional details recorded.</td></tr>'}</tbody></table>
+      ${recordSections.map(section=>`<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows)}</section>`).join('')}
+      ${fundsHtml}`;
+    printElement(content,printWindow);
+  } catch(error) {
+    printWindow.close();
+    console.error('Program patient report could not be prepared:',error);
+    toast(error.message || 'Could not prepare this patient report.', 'error');
+  }
 }
 
 function goNurse(pid)      { renderView('nurse');        setTimeout(()=>nurseSelectPatient(pid), 100); }
@@ -1997,7 +2131,7 @@ async function saveConsultation() {
 // Track active print to prevent overlapping dialogs
 let PRINT_IN_PROGRESS = false;
 
-function printElement(selectorOrHtml) {
+function printElement(selectorOrHtml, existingWindow = null) {
   let html = '';
   if (typeof selectorOrHtml === 'string' && selectorOrHtml.trim().startsWith('<')) {
     html = selectorOrHtml;
@@ -2011,7 +2145,7 @@ function printElement(selectorOrHtml) {
   if (!html) { toast('Nothing to print', 'error'); return; }
 
   // Open a new window/tab for printing
-  const w = window.open('', '_blank', 'width=900,height=700');
+  const w = existingWindow || window.open('', '_blank', 'width=900,height=700');
   if (!w) {
     toast('Please allow pop-ups for this site to print', 'error');
     return;
