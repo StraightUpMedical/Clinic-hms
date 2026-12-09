@@ -367,7 +367,7 @@ async function renderView(key) {
     else if (key === 'payments')    await viewPayments(c);
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'reports') await viewReports(c);  
-    else if (key === 'sawyers') viewSawyers(c);
+    else if (key === 'sawyers') await viewSawyers(c);
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
     console.error(e);
@@ -375,123 +375,122 @@ async function renderView(key) {
   }
 }
 
-const STAFF_AUTH_URL = 'https://clinic-hms-staff-auth.johnkimaninyoro.workers.dev';
+// ---------- SAWYERS ----------
+const SAWYERS_SECTIONS = {
+  appointments: {label:'Appointments', read:['admin','reception','doctor','nurse'], write:['admin','reception']},
+  consultations: {label:'Consultations', read:['admin','doctor','nurse'], write:['doctor']},
+  triage: {label:'Triage and vitals', read:['admin','doctor','nurse'], write:['nurse','doctor']},
+  laboratory: {label:'Lab orders and results', read:['admin','doctor','nurse','lab'], write:['doctor','lab']},
+  imaging: {label:'Imaging orders and results', read:['admin','doctor','nurse','radiology'], write:['doctor','radiology']},
+  prescriptions: {label:'Prescriptions and dispensing', read:['admin','doctor','nurse','pharmacy'], write:['doctor','pharmacy']},
+  billing: {label:'Billing', read:['admin','reception','cashier'], write:['admin','reception','cashier']}
+};
 
-async function staffAuthRequest(path, body, adminSecret) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (adminSecret) headers.Authorization = 'Bearer ' + adminSecret;
-  const response = await fetch(STAFF_AUTH_URL + path, {
-    method: 'POST', headers, body: JSON.stringify(body), credentials: 'omit'
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Device service is unavailable');
-  return result;
-}
-
-function viewSawyers(container) {
+async function viewSawyers(container) {
   const uid = auth.currentUser?.uid;
-  const item = NAV_ITEMS.find(item => item.key === 'sawyers');
-  if (!uid || !item.roles.includes(CURRENT_USER?.role)) return;
-  container.innerHTML = '<section class="card p-6">' +
-    '<h2 class="text-xl font-bold">Sawyers</h2>' +
-    '<p class="mt-2 text-gray-600">Patient registration is currently unavailable.</p>' +
-    '<h3 class="mt-5 font-semibold">Device setup</h3>' +
-    '<p class="mt-1 mb-3 text-sm text-gray-600">Request a code on the device you will use. Give the code to the clinic administrator within 15 minutes.</p>' +
-    '<button type="button" class="btn btn-primary" id="sawyersPair">Request device approval</button>' +
-    '<p class="mt-3 text-sm" role="status" id="sawyersDeviceStatus"></p>' +
-    '<form class="mt-4 hidden" id="sawyersVerify"><label class="label" for="sawyersPin">Staff PIN</label>' +
-    '<input id="sawyersPin" class="input max-w-xs" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required>' +
-    '<button class="btn btn-secondary mt-2" type="submit">Verify approved device</button></form></section>';
-  const storageKey = 'clinic-hms:staff-device:' + uid;
-  const pair = container.querySelector('#sawyersPair');
-  const status = container.querySelector('#sawyersDeviceStatus');
-  const verify = container.querySelector('#sawyersVerify');
-  let device;
-  try { device = JSON.parse(localStorage.getItem(storageKey)); } catch { device = null; }
+  const role = CURRENT_USER?.role;
+  if (!uid || !NAV_ITEMS.find(item => item.key === 'sawyers').roles.includes(role)) return;
+  const patients = db.collection('sawyers');
+  const mayRegister = ['admin','reception'].includes(role);
+  const panel = el(`<section class="card p-6 space-y-4">
+    <h2 class="text-xl font-bold">Sawyers</h2>
+    <p class="text-sm text-gray-600">Family registrations and clinic records.</p>
+    <p role="status" id="sawyersStatus" class="text-sm">Loading Sawyer patients…</p>
+    <label class="label">Sawyer patient <select class="input" id="sawyersPatient"><option value="">Choose a patient</option></select></label>
+    ${mayRegister ? `<details class="border rounded p-3">
+      <summary class="font-semibold cursor-pointer">Register a Sawyer patient</summary>
+      <form id="sawyersRegistration" class="mt-3 space-y-2">
+        <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
+        <label class="label">Last name <input class="input" name="lastName" maxlength="100" required></label>
+        <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
+        <button type="submit" class="btn btn-primary">Register in Sawyers</button>
+      </form>
+    </details>` : ''}
+    <div id="sawyersDetails" class="space-y-4"></div>
+  </section>`);
+  container.replaceChildren(panel);
+  const status = panel.querySelector('#sawyersStatus');
+  const picker = panel.querySelector('#sawyersPatient');
+  const details = panel.querySelector('#sawyersDetails');
+  const registration = panel.querySelector('#sawyersRegistration');
+  const active = () => panel.isConnected && auth.currentUser?.uid === uid;
+  let selectionVersion = 0;
 
-  function showDevice() {
-    if (!device) return;
-    verify.classList.remove('hidden');
-    pair.textContent = 'Request a replacement code';
-    status.textContent = Date.now() < device.expiresAt ? 'Approval code: ' + device.code : 'Enter your PIN if your administrator approved this device.';
+  async function loadPatients(selected = '') {
+    const snapshot = await patients.orderBy('lastName').get({source:'server'});
+    if (!active()) return;
+    picker.replaceChildren(new Option('Choose a patient', ''));
+    snapshot.forEach(doc => {
+      const data = doc.data();
+      picker.add(new Option([data.firstName,data.lastName,data.dob].filter(Boolean).join(' '),doc.id));
+    });
+    picker.value = selected;
+    status.textContent = snapshot.empty ? 'No Sawyer patients registered.' : '';
   }
-  showDevice();
-  pair.onclick = async () => {
-    if (device && !confirm('Request a new code for this browser? This replaces the saved device entry here.')) return;
-    pair.disabled = true;
-    try {
-      const request = await staffAuthRequest('/pair', {});
-      if (!/^[a-f0-9]{16}$/.test(request.code) || !/^[a-f0-9]{64}$/.test(request.deviceToken)) throw new Error('Invalid device response');
-      const entry = {code:request.code, token:request.deviceToken, expiresAt:Date.now() + 15 * 60000};
-      localStorage.setItem(storageKey, JSON.stringify(entry));
-      device = entry;
-      showDevice();
-    } catch { status.textContent = 'Could not request device approval. Try again or contact your administrator.'; }
-    finally { pair.disabled = false; }
-  };
-  verify.onsubmit = async event => {
+
+  async function loadRecord() {
+    const id = picker.value;
+    const version = ++selectionVersion;
+    details.replaceChildren();
+    if (!id) return;
+    const sections = Object.entries(SAWYERS_SECTIONS).filter(([,section]) => section.read.includes(role));
+    await Promise.all(sections.map(async ([key,section]) => {
+      const records = patients.doc(id).collection(key);
+      const card = el(`<section class="border rounded p-3"><h3 class="font-semibold">${section.label}</h3>
+        <div class="mt-2 text-sm" aria-live="polite">Loading…</div>${section.write.includes(role) ? `
+        <form class="mt-3 space-y-2"><label class="label">New entry <textarea class="input" name="note" maxlength="5000" required></textarea></label>
+        <button class="btn btn-secondary" type="submit">Save entry</button><p class="text-sm" role="status"></p></form>` : ''}</section>`);
+      details.append(card);
+      const listing = card.querySelector('[aria-live]');
+      async function refresh() {
+        const snapshot = await records.orderBy('createdAt','desc').limit(50).get({source:'server'});
+        if (!active() || selectionVersion !== version) return;
+        listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
+          const item = doc.data();
+          return `<article class="border-b py-2"><p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p><p class="whitespace-pre-wrap">${esc(item.note)}</p></article>`;
+        }).join('');
+      }
+      const form = card.querySelector('form');
+      if (form) form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const feedback = form.querySelector('[role="status"]');
+        const note = form.elements.note.value.trim();
+        if (!active() || selectionVersion !== version || !note || button.disabled) return;
+        button.disabled = true;
+        try {
+          await records.add({note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+          form.reset();
+          feedback.textContent = 'Entry saved.';
+          await refresh().catch(() => { feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.'; });
+        } catch { feedback.textContent = 'Could not save the entry. Check your permissions and connection.'; }
+        finally { button.disabled = false; }
+      };
+      await refresh().catch(() => { listing.textContent = 'Could not load entries.'; });
+    }));
+  }
+
+  picker.onchange = loadRecord;
+  if (registration) registration.onsubmit = async event => {
     event.preventDefault();
-    const button = verify.querySelector('button');
-    const pin = verify.querySelector('input');
-    const value = pin.value;
-    pin.value = '';
+    const button = registration.querySelector('button');
+    const {firstName,lastName,dob} = Object.fromEntries(new FormData(registration));
+    if (!active() || button.disabled || !firstName.trim() || !lastName.trim()) return;
     button.disabled = true;
     try {
-      const {token} = await staffAuthRequest('/login', {deviceToken:device.token,pin:value});
-      const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-      const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0))));
-      if (claims.uid !== uid || auth.currentUser?.uid !== uid) throw new Error('The approval belongs to a different staff account.');
-      await auth.signInWithCustomToken(token);
-      const authCheck = await auth.currentUser.getIdTokenResult();
-      if (authCheck.claims.clinic_device !== device.code) throw new Error('Firebase could not verify this device.');
-      toast('Staff device verified', 'success');
-    } catch (error) { status.textContent = error.message || 'Could not verify this device.'; }
+      const ref = await patients.add({firstName:firstName.trim(),lastName:lastName.trim(),dob,createdBy:uid,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+      registration.reset();
+      status.textContent = 'Patient registered in Sawyers.';
+      await loadPatients(ref.id).then(loadRecord).catch(() => { status.textContent = 'Patient registered. Reopen Sawyers to refresh.'; });
+    } catch { status.textContent = 'Could not register the patient. Check your permissions and connection.'; }
     finally { button.disabled = false; }
   };
-}
-
-function addStaffDeviceAdmin(container, users) {
-  const card = document.createElement('section');
-  card.className = 'card p-4 mb-4';
-  card.innerHTML = '<h3 class="font-semibold mb-2">Staff device approvals</h3>' +
-    '<form class="space-y-2"><label class="label">Staff account<select class="input" name="uid" required></select></label>' +
-    '<label class="label">Worker admin secret<input class="input" name="secret" type="password" autocomplete="off" required></label>' +
-    '<label class="label">Staff PIN for initial enrollment<input class="input" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"></label>' +
-    '<label class="label">Device approval code<input class="input" name="code" pattern="[a-f0-9]{16}" maxlength="16" autocomplete="off"></label>' +
-    '<button type="submit" class="btn btn-primary" value="approve">Approve device</button> ' +
-    '<button type="submit" class="btn btn-secondary" value="revoke">Revoke device</button>' +
-    '<p class="text-sm" role="status"></p></form>';
-  const form = card.querySelector('form');
-  const account = form.elements.uid;
-  account.add(new Option('Choose a staff account', ''));
-  users.filter(user => user.role && user.role !== 'pending').forEach(user => account.add(new Option(user.name || user.email || user.id, user.id)));
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const status = form.querySelector('[role="status"]');
-    const {uid,secret,pin,code} = Object.fromEntries(new FormData(form));
-    const revoke = event.submitter?.value === 'revoke';
-    if (!/^[a-f0-9]{16}$/.test(code) || (pin && !/^[0-9]{4}$/.test(pin))) {
-      status.textContent = 'Enter a valid device code. If enrolling a new staff PIN, enter four digits.';
-      return;
-    }
-    form.elements.secret.value = '';
-    form.elements.pin.value = '';
-    const buttons = [...form.querySelectorAll('button')];
-    buttons.forEach(button => { button.disabled = true; });
-    try {
-      if (revoke) await staffAuthRequest('/admin/revoke',{code},secret);
-      else {
-        if (pin) {
-          if (!confirm('Set the Worker PIN for the selected staff account? This replaces any previously enrolled PIN for that account.')) return;
-          await staffAuthRequest('/admin/staff',{uid,pin},secret);
-        }
-        await staffAuthRequest('/admin/approve',{uid,code},secret);
-      }
-      status.textContent = revoke ? 'Device revoked for future sign-ins.' : 'Device approved. Ask staff to verify it in Sawyers.';
-    } catch(error) { status.textContent = error.message || 'The device operation failed.'; }
-    finally { buttons.forEach(button => { button.disabled = false; }); }
-  };
-  container.appendChild(card);
+  await loadPatients().catch(() => {
+    if (!active()) return;
+    if (registration) registration.closest('details').hidden = true;
+    picker.disabled = true;
+    status.textContent = 'Sawyers records are unavailable.';
+  });
 }
 
 // ---------- DASHBOARD ----------
@@ -5644,7 +5643,6 @@ async function viewAdmin(c) {
         <button onclick="manageRadCatalog()" class="btn btn-secondary">🩻 Radiology Tests</button>
       </div>
     </div>`;
-  addStaffDeviceAdmin(c, users);
 }
 
 async function changeRole(uid, role) {
