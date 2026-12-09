@@ -159,6 +159,30 @@ async function schoolRequest(token, path, init = {}) {
 function stringValue(value) { return { stringValue: String(value ?? "") }; }
 function timestampValue(value) { return { timestampValue: value }; }
 function fieldString(document, key) { return typeof getField(document, key) === "string" ? getField(document, key).trim() : ""; }
+function stringArrayValue(values) { return { arrayValue: { values: values.map(value => ({ stringValue: value })) } }; }
+function stringArrayField(document, key) {
+  return (document?.fields?.[key]?.arrayValue?.values || [])
+    .map(value => value.stringValue)
+    .filter(value => typeof value === "string" && value);
+}
+function mergeLabels(current, next) {
+  return [...new Set([...(current || "").split(";").map(value => value.trim()).filter(Boolean), next])]
+    .join("; ");
+}
+function nairobiDate(date) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+async function schoolDocument(token, path, transaction) {
+  const url = `https://firestore.googleapis.com/v1/projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${path}?transaction=${encodeURIComponent(transaction)}`;
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (response.status === 404) return null;
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("School visit could not be read.");
+  return body;
+}
 async function sha256Hex(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -223,38 +247,72 @@ async function syncVisit(request, env, origin) {
   const createdAt = getField(noteDocument, "createdAt");
   const createdDate = createdAt ? new Date(createdAt) : new Date();
   if (!Number.isFinite(createdDate.getTime())) createdDate.setTime(Date.now());
-  const date = createdDate.toISOString().slice(0, 10);
+  const date = nairobiDate(createdDate);
   const staffName = fieldString(profile, "name") || fieldString(profile, "fullName") || "Clinic HMS staff";
-  const schoolRecordId = `hms_${await sha256Hex(`${patientId}/${section}/${sourceRecordId}`)}`;
+  const sectionLabel = SECTION_LABELS[section];
+  const schoolRecordId = `hms_${await sha256Hex(`${studentId}/${date}`)}`;
   const schoolDocName = `projects/${SCHOOL_PROJECT_ID}/databases/(default)/documents/${SCHOOL_COLLECTION}/${schoolRecordId}`;
-  const fields = {
-    studentId: stringValue(studentId),
-    date: stringValue(date),
-    doctor: stringValue(staffName),
-    condition: stringValue(SECTION_LABELS[section]),
-    complaint: stringValue(note),
-    diagnosis: stringValue(""),
-    medication: stringValue(""),
-    followUp: stringValue("No"),
-    followUpDate: stringValue(""),
-    referredTo: stringValue("None"),
-    timeBack: stringValue(""),
-    parentContacted: { booleanValue: false },
-    recordedBy: stringValue("Clinic HMS"),
-    source: stringValue("Clinic HMS Mission"),
-    sourceRecordId: stringValue(sourceRecordId),
-    createdAt: timestampValue(new Date().toISOString())
-  };
-  await schoolRequest(schoolToken, ":commit", {
+  const transactionResult = await schoolRequest(schoolToken, ":beginTransaction", {
     method: "POST",
-    body: JSON.stringify({
-      writes: [{
-        update: { name: schoolDocName, fields },
-        updateMask: { fieldPaths: Object.keys(fields) }
-      }]
-    })
+    body: JSON.stringify({ options: { readWrite: {} } })
   });
-  return json({ ok: true, schoolRecordId, studentId }, 200, origin);
+  const transaction = transactionResult.transaction;
+  if (!transaction) throw new Error("School visit transaction could not be started.");
+  try {
+    const existing = await schoolDocument(schoolToken, `${SCHOOL_COLLECTION}/${schoolRecordId}`, transaction);
+    const priorSourceIds = stringArrayField(existing, "sourceRecordIds");
+    const legacySourceId = fieldString(existing, "sourceRecordId");
+    if (priorSourceIds.includes(sourceRecordId) || legacySourceId === sourceRecordId) {
+      await schoolRequest(schoolToken, ":rollback", {
+        method: "POST", body: JSON.stringify({ transaction })
+      }).catch(() => {});
+      return json({ ok: true, schoolRecordId, studentId, duplicate: true }, 200, origin);
+    }
+    const sourceRecordIds = [...new Set([...priorSourceIds, legacySourceId, sourceRecordId].filter(Boolean))];
+    const previousComplaint = fieldString(existing, "complaint");
+    const complaintBlock = `${sectionLabel}: ${note}`;
+    const fields = existing ? {
+      doctor: stringValue(mergeLabels(fieldString(existing, "doctor"), staffName)),
+      condition: stringValue(mergeLabels(fieldString(existing, "condition"), sectionLabel)),
+      complaint: stringValue(previousComplaint ? `${previousComplaint}\\n\\n${complaintBlock}` : complaintBlock),
+      sourceRecordId: stringValue(sourceRecordId),
+      sourceRecordIds: stringArrayValue(sourceRecordIds)
+    } : {
+      studentId: stringValue(studentId),
+      date: stringValue(date),
+      doctor: stringValue(staffName),
+      condition: stringValue(sectionLabel),
+      complaint: stringValue(complaintBlock),
+      diagnosis: stringValue(""),
+      medication: stringValue(""),
+      followUp: stringValue("No"),
+      followUpDate: stringValue(""),
+      referredTo: stringValue("None"),
+      timeBack: stringValue(""),
+      parentContacted: { booleanValue: false },
+      recordedBy: stringValue("Clinic HMS"),
+      source: stringValue("Clinic HMS Mission"),
+      sourceRecordId: stringValue(sourceRecordId),
+      sourceRecordIds: stringArrayValue(sourceRecordIds),
+      createdAt: timestampValue(new Date().toISOString())
+    };
+    await schoolRequest(schoolToken, ":commit", {
+      method: "POST",
+      body: JSON.stringify({
+        transaction,
+        writes: [{
+          update: { name: schoolDocName, fields },
+          updateMask: { fieldPaths: Object.keys(fields) }
+        }]
+      })
+    });
+    return json({ ok: true, schoolRecordId, studentId }, 200, origin);
+  } catch (error) {
+    await schoolRequest(schoolToken, ":rollback", {
+      method: "POST", body: JSON.stringify({ transaction })
+    }).catch(() => {});
+    throw error;
+  }
 }
 export default {
   async fetch(request, env) {
