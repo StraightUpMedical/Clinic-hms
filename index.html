@@ -1110,7 +1110,7 @@ async function viewMission(container) {
         if (!active() || selectionVersion !== version) return;
         listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
           const item = doc.data();
-          const retryable = canSendToSchool(person, key) && section.write.includes(role) && ['pending','failed'].includes(item.schoolSyncStatus);
+          const retryable = canSendToSchool(person, key) && section.write.includes(role) && item.createdBy === uid && ['pending','failed'].includes(item.schoolSyncStatus);
           const syncLabel = item.schoolSyncStatus === 'synced' ? 'Copied to school records' :
             retryable ? 'School copy pending' : '';
           return `<article class="border-b py-2">
@@ -1155,6 +1155,8 @@ async function viewMission(container) {
               }).catch(() => {});
               feedback.textContent = 'Entry saved in Clinic HMS. School copy failed; check the admission number and retry.';
             }
+          } else if (person?.personType === 'student' && SCHOOL_SYNCABLE_SECTIONS.has(key) && !person.missionRef?.trim()) {
+            feedback.textContent = 'Entry saved in Clinic HMS. Add the student admission number to copy it to the school record.';
           } else {
             feedback.textContent = 'Entry saved.';
           }
@@ -1172,6 +1174,10 @@ async function viewMission(container) {
     const button = registration.querySelector('button');
     const {firstName,lastName,dob,personType,departmentOrClass,missionRef} = Object.fromEntries(new FormData(registration));
     if (!active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee','student'].includes(personType)) return;
+    if (personType === 'student' && !missionRef.trim()) {
+      status.textContent = 'Enter the school admission number so visits can be matched to the school record.';
+      return;
+    }
     button.disabled = true;
     try {
       const ref = await patients.add({
