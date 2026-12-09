@@ -1736,16 +1736,39 @@ function printReportValue(value) {
   return String(value);
 }
 
-function printReportRows(records) {
+function reportProviderId(data) {
+  return data.providerId || data.completedBy || data.doctorId || data.createdBy || data.recordedBy || data.authorId || '';
+}
+
+async function loadReportProviderNames(sections) {
+  const ids = [...new Set(sections.flatMap(section => section.rows)
+    .map(record => String(reportProviderId(record.data) || '').trim()).filter(Boolean))];
+  const names = {};
+  await Promise.all(ids.map(async id => {
+    try {
+      const snap = await db.collection('users').doc(id).get({source:'server'});
+      if (!snap.exists) return;
+      const profile = snap.data();
+      names[id] = profile.name || profile.fullName || profile.email || '';
+    } catch (error) {
+      console.warn('Provider name could not be loaded for a report record.');
+    }
+  }));
+  return names;
+}
+
+function printReportRows(records, providerNames = {}, showProvider = true) {
   if (!records.length) return '<p class="muted">No records recorded.</p>';
-  return `<table><thead><tr><th>Date</th><th>Record</th></tr></thead><tbody>${records.map(record => {
+  return `<table><thead><tr><th>Date</th>${showProvider ? '<th>Provider</th>' : ''}<th>Record</th></tr></thead><tbody>${records.map(record => {
     const data = record.data;
     const date = data.createdAt || data.date || data.updatedAt;
+    const providerId = reportProviderId(data);
+    const provider = data.providerName || data.doctorName || providerNames[providerId] || '—';
     const fields = Object.entries(data)
-      .filter(([key,value]) => !['patientId','createdAt','updatedAt','createdBy','updatedBy'].includes(key) && value != null && value !== '')
+      .filter(([key,value]) => !['patientId','createdAt','updatedAt','createdBy','updatedBy','providerId','providerName','providerRole','doctorId','doctorName','completedBy','calledBy','seenBy','cancelledBy','postponedBy','recordedBy','authorId','role'].includes(key) && value != null && value !== '')
       .map(([key,value]) => `<li><b>${esc(key.replace(/([A-Z])/g,' $1').replace(/^./,letter => letter.toUpperCase()))}:</b> ${esc(printReportValue(value))}</li>`)
       .join('');
-    return `<tr><td>${esc(date ? fmtDate(date) : '—')}</td><td><ul>${fields || '<li>No details recorded.</li>'}</ul></td></tr>`;
+    return `<tr><td>${esc(date ? fmtDate(date) : '—')}</td>${showProvider ? `<td>${esc(provider)}</td>` : ''}<td><ul>${fields || '<li>No details recorded.</li>'}</ul></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 
@@ -1780,6 +1803,7 @@ async function printPatientReport(patientId) {
           return at-bt;
         })
     }));
+    const providerNames = await loadReportProviderNames(records);
     const total = records.reduce((sum,section) => sum + section.rows.length, 0);
     const profile = [
       ['Patient number',patient.number],['Gender',patient.gender],['Age',patient.age ? `${patient.age} years` : patient.dob],
@@ -1793,7 +1817,7 @@ async function printPatientReport(patientId) {
       <h2>${esc(patientName(patient))}</h2>
       <p class="muted">Generated ${esc(new Date().toLocaleString())} · ${total} records and visits</p>
       <h3>Patient details</h3><table><tbody>${profile || '<tr><td>No additional details recorded.</td></tr>'}</tbody></table>
-      ${records.map(section => `<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows)}</section>`).join('')}`;
+      ${records.map(section => `<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows,providerNames,!['Payments','Invoices'].includes(section.label))}</section>`).join('')}`;
     printElement(content,printWindow);
   } catch(error) {
     printWindow.close();
@@ -1828,6 +1852,7 @@ async function printProgramPatientReport(collectionName,patientId,sections,label
       label:section.label,
       rows:sectionSnaps[index].docs.map(doc=>({id:doc.id,data:doc.data()}))
     }));
+    const providerNames=await loadReportProviderNames(recordSections);
     let fundsHtml='';
     if(collectionName==='contracts' && ['admin','cashier'].includes(role)) {
       const fundsSnap=await db.collection('contracts').doc(patientId).collection('funds').orderBy('createdAt','asc').get({source:'server'});
@@ -1843,7 +1868,7 @@ async function printProgramPatientReport(collectionName,patientId,sections,label
       <header class="report-head"><img src="logo.png" alt="StraightUpMedical"><div><h1>StraightUpMedical</h1><p>${esc(label)} · Individual Patient Medical Report</p></div></header>
       <h2>${esc(name)}</h2><p class="muted">Generated ${esc(new Date().toLocaleString())} · ${total} care records</p>
       <h3>Registration details</h3><table><tbody>${profile||'<tr><td>No additional details recorded.</td></tr>'}</tbody></table>
-      ${recordSections.map(section=>`<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows)}</section>`).join('')}
+      ${recordSections.map(section=>`<section><h3>${esc(section.label)} (${section.rows.length})</h3>${printReportRows(section.rows,providerNames,!section.label.toLowerCase().includes('billing'))}</section>`).join('')}
       ${fundsHtml}`;
     printElement(content,printWindow);
   } catch(error) {
@@ -3681,9 +3706,9 @@ function referralNewModal(pid) {
       <div><label class="label">Reason for Referral</label><textarea id="rf_reason" class="input" rows="3"></textarea></div>
     </div>
 
-    <h4 class="font-semibold text-sm mb-2 mt-4 text-gray-700">Signing Doctor</h4>
+    <h4 class="font-semibold text-sm mb-2 mt-4 text-gray-700">Signing Provider</h4>
     <div class="grid grid-cols-2 gap-3">
-      <div class="col-span-2"><label class="label">Full Name of Doctor</label><input id="rf_doctor" class="input" value="${esc(CURRENT_USER.name || CURRENT_USER.email)}"></div>
+      <div class="col-span-2"><label class="label">Provider Name</label><input id="rf_doctor" class="input" value="${esc(CURRENT_USER.name || CURRENT_USER.email)}"></div>
       <div><label class="label">Signature</label><input id="rf_signature" class="input" placeholder="Type initials or leave blank"></div>
       <div><label class="label">Date</label><input id="rf_sigDate" type="date" class="input" value="${today}"></div>
     </div>
@@ -3792,7 +3817,7 @@ async function referralPrint(id) {
       <p style="margin:0 0 2rem 0;white-space:pre-wrap">${esc(r.reason||'—')}</p>
 
       <div style="margin-top:3rem">
-        <p style="margin:0"><b>Referrer:</b> ${esc(r.doctorName||'')}</p>
+        <p style="margin:0"><b>Provider:</b> ${esc(r.doctorName||'')}</p>
         <p style="margin:0"><b>Signature:</b> ${esc(r.signature||'____________________')}</p>
         <p style="margin:0"><b>Date:</b> ${esc(r.sigDate||r.date||'')}</p>
       </div>
