@@ -236,7 +236,8 @@
       <button class="btn btn-secondary py-3 text-xl" onclick="pinDelete()">⌫</button>
     </div>
 
-    <button onclick="pinSubmit()" class="btn btn-primary w-full py-3">Enter</button>
+    <button id="pinSubmitButton" onclick="pinSubmit()" class="btn btn-primary w-full py-3">Enter</button>
+    <p id="pinStatus" role="status" class="text-center text-sm text-gray-500 mt-2" hidden></p>
 
     <p class="text-xs text-gray-400 text-center mt-4">Forgot PIN? Ask admin.</p>
   </div>
@@ -282,7 +283,7 @@ const db = firebase.firestore();
 let PIN_INPUT = '';
 
 function pinAppend(digit) {
-  if (PIN_INPUT.length >= 4) return;
+  if (document.getElementById('pinSubmitButton').disabled || PIN_INPUT.length >= 4) return;
   PIN_INPUT += digit;
   const el = document.getElementById('pinDisplay');
   if (el) el.value = '●'.repeat(PIN_INPUT.length);
@@ -300,7 +301,16 @@ function pinClear() {
   if (el) el.value = '';
 }
 
+function pinProgress(message = '') {
+  const button = document.getElementById('pinSubmitButton');
+  const status = document.getElementById('pinStatus');
+  button.disabled = Boolean(message);
+  status.textContent = message;
+  status.hidden = !message;
+}
+
 async function pinSubmit() {
+  if (document.getElementById('pinSubmitButton').disabled) return;
   if (PIN_INPUT.length < 4) {
     pinShowError('Enter a 4-digit PIN');
     return;
@@ -309,6 +319,7 @@ async function pinSubmit() {
   const pin = PIN_INPUT;
   pinClear();
   pinShowError('');
+  pinProgress('Signing in…');
 
   try {
     const doc = await db.collection('pinCodes').doc(pin).get();
@@ -333,6 +344,8 @@ async function pinSubmit() {
     } else {
       pinShowError('Login failed: ' + e.message);
     }
+  } finally {
+    if (!auth.currentUser) pinProgress();
   }
 }
 
@@ -359,6 +372,9 @@ document.addEventListener('keydown', (e) => {
 // ---------- GLOBAL STATE ----------
 let CURRENT_USER = null;
 let CURRENT_VIEW = 'dashboard';
+let startupCache = Promise.resolve();
+let startupPatients = null;
+let viewRequest = 0;
 let CACHE = { patients: [], drugs: [], labTests: [], radiologyTests: [] };
 
 // ---------- AUTH ----------
@@ -378,20 +394,32 @@ function doLogout() { auth.signOut(); }
 auth.onAuthStateChanged(async (user) => {
   if (!user) {
     CURRENT_USER = null;
+    ++viewRequest;
+    pinProgress();
     document.getElementById('loginScreen').classList.remove('hidden');
     document.getElementById('appScreen').classList.add('hidden');
     return;
   }
-  let profile = null;
+  let profile;
   try {
-    const doc = await db.collection('users').doc(user.uid).get();
-    if (doc.exists) profile = doc.data();
-  } catch (e) { console.error(e); }
-
-  if (!profile) {
-    profile = { email: user.email, name: user.email, role: 'pending' };
-    await db.collection('users').doc(user.uid).set(profile);
+    const ref = db.collection('users').doc(user.uid);
+    const doc = await ref.get();
+    if (auth.currentUser?.uid !== user.uid) return;
+    profile = doc.data();
+    if (!doc.exists) {
+      profile = { email: user.email, name: user.email, role: 'pending' };
+      await ref.set(profile);
+    }
+  } catch (error) {
+    if (auth.currentUser?.uid !== user.uid) return;
+    console.error('Staff profile could not load:', error);
+    await auth.signOut();
+    pinProgress();
+    pinShowError('Could not open your staff profile. Try again.');
+    return;
   }
+  if (auth.currentUser?.uid !== user.uid) return;
+  pinProgress();
 
   CURRENT_USER = { uid: user.uid, email: user.email, ...profile };
   document.getElementById('loginScreen').classList.add('hidden');
@@ -407,8 +435,14 @@ auth.onAuthStateChanged(async (user) => {
     return;
   }
 
+  CACHE = { patients: [], drugs: [], labTests: [], radiologyTests: [] };
+  const sessionCache = CACHE;
+  startupPatients = queryCachedPatients().then(result => {
+    sessionCache.patients = result.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    return result;
+  });
+  startupCache = loadCache(startupPatients);
   buildNav();
-  await loadCache();
   renderView('dashboard');
 });
 
@@ -452,22 +486,27 @@ function setActiveTab(key) {
 }
 
 // ---------- CACHE ----------
-async function loadCache() {
+function queryCachedPatients() {
+  return db.collection('patients').orderBy('createdAt', 'desc').limit(500).get();
+}
+
+async function loadCache(patientsRead = queryCachedPatients()) {
+  const cache = CACHE;
   try {
    const [pSnap, dSnap, lSnap, rSnap, tSnap, iSnap] = await Promise.all([
-  db.collection('patients').orderBy('createdAt', 'desc').limit(500).get(),
+  patientsRead,
   db.collection('drugs').orderBy('name').get(),
   db.collection('labTests').orderBy('name').get(),
   db.collection('radiologyTests').orderBy('name').get(),
   db.collection('rxTemplates').orderBy('name').get(),
   db.collection('drugInteractions').get()
 ]); 
-    CACHE.patients = pSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    CACHE.drugs = dSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    CACHE.labTests = lSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    CACHE.radiologyTests = rSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    CACHE.rxTemplates = tSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-    CACHE.drugInteractions = iSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.patients = pSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.drugs = dSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.labTests = lSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.radiologyTests = rSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.rxTemplates = tSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+    cache.drugInteractions = iSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   } catch (e) { console.error('Cache load error:', e); }
 }
 async function refreshPatients() {
@@ -501,12 +540,14 @@ function patientName(p) { return `${p.firstName || ''} ${p.lastName || ''}`.trim
 
 // ---------- VIEW ROUTER ----------
 async function renderView(key) {
+  const request = ++viewRequest;
   CURRENT_VIEW = key;
   setActiveTab(key);
     const c = document.getElementById('mainContent');
   c.innerHTML = '<div class="text-center py-10 text-gray-500">Loading…</div>';
-  c.offsetHeight;  // force a reflow so the browser registers the change
   try {
+    if (key !== 'dashboard' && key !== 'sawyers') await startupCache;
+    if (request !== viewRequest) return;
     if (key === 'dashboard')    await viewDashboard(c);
     else if (key === 'patients')    await viewPatients(c);
     else if (key === 'appointments') await viewAppointments(c);  
@@ -525,7 +566,7 @@ async function renderView(key) {
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
     console.error(e);
-    c.innerHTML = `<div class="card p-6 text-red-600">Error: ${esc(e.message)}</div>`;
+    if (request === viewRequest) c.innerHTML = `<div class="card p-6 text-red-600">Error: ${esc(e.message)}</div>`;
   }
 }
 
@@ -650,32 +691,39 @@ async function viewSawyers(container) {
 // ---------- DASHBOARD ----------
 async function viewDashboard(c) {
   const today = todayStr();
-  const [visitsSnap, apptSnap, paySnap] = await Promise.all([
-    db.collection('visits').where('date', '==', today).get(),
-    db.collection('appointments').where('date', '==', today).get(),
-    db.collection('payments').where('date', '==', today).get()
-  ]);
-  const totalToday = paySnap.docs.reduce((s, d) => s + (d.data().amount || 0), 0);
+  const uid = auth.currentUser?.uid;
   const cards = [
-    { label: 'Patients Today', value: visitsSnap.size },
-    { label: 'Appointments Today', value: apptSnap.size },
-    { label: 'Total Patients (cached)', value: CACHE.patients.length },
-    { label: 'Revenue Today (KES)', value: totalToday.toLocaleString() }
+    { label: 'Patients Today', read: db.collection('visits').where('date', '==', today).get().then(result => result.size) },
+    { label: 'Appointments Today', read: db.collection('appointments').where('date', '==', today).get().then(result => result.size) },
+    { label: 'Total Patients (cached)', read: startupPatients.then(() => CACHE.patients.length) },
+    { label: 'Revenue Today (KES)', read: db.collection('payments').where('date', '==', today).get().then(result =>
+      result.docs.reduce((sum, doc) => sum + (doc.data().amount || 0), 0).toLocaleString()) }
   ];
   c.innerHTML = `
     <header class="dashboard-heading"><h2>Dashboard</h2><p>Clinic activity and quick actions</p></header>
     <div class="dashboard-metrics">
-      ${cards.map(x => `<div class="card dashboard-metric"><div class="dashboard-metric-label">${x.label}</div><strong class="dashboard-metric-value">${x.value}</strong></div>`).join('')}
+      ${cards.map(x => `<div class="card dashboard-metric"><div class="dashboard-metric-label">${x.label}</div><strong class="dashboard-metric-value">…</strong></div>`).join('')}
     </div>
     <div class="card dashboard-actions">
       <h3 class="font-semibold mb-2">Quick Actions</h3>
       <div class="flex flex-wrap gap-2">
-        <button onclick="newPatientModal()" class="btn btn-primary">+ Register Patient</button>
+        <button onclick="newPatientModal()" class="btn btn-primary" data-dashboard-register disabled>+ Register Patient</button>
         <button onclick="renderView('nurse')" class="btn btn-secondary">Nurse Triage</button>
         <button onclick="renderView('consultation')" class="btn btn-secondary">Start Consultation</button>
         <button onclick="renderView('payments')" class="btn btn-secondary">Record Payment</button>
       </div>
     </div>`;
+  const slots = c.querySelectorAll('.dashboard-metric-value');
+  const register = c.querySelector('[data-dashboard-register]');
+  startupCache.then(() => {
+    if (register.isConnected && auth.currentUser?.uid === uid) register.disabled = false;
+  });
+  await Promise.all(cards.map(async ({read}, index) => {
+    let value;
+    try { value = await read; }
+    catch (error) { console.error('Dashboard metric could not load:', error); value = 'Unavailable'; }
+    if (slots[index].isConnected && auth.currentUser?.uid === uid) slots[index].textContent = value;
+  }));
 }
 
 // ============================================================
