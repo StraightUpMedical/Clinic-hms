@@ -3,11 +3,11 @@ const SCHOOL_PROJECT_ID = "mara-christian-school";
 const ALLOWED_ORIGIN = "https://straightupmedical.github.io";
 const SCHOOL_COLLECTION = "clinic";
 const WRITABLE_SECTIONS = {
-  consultations: ["admin", "doctor"],
-  triage: ["admin", "doctor", "nurse"],
-  laboratory: ["admin", "doctor", "lab"],
-  imaging: ["admin", "doctor", "radiology"],
-  prescriptions: ["admin", "doctor", "pharmacy"]
+  consultations: ["doctor"],
+  triage: ["doctor", "nurse"],
+  laboratory: ["doctor", "lab"],
+  imaging: ["doctor", "radiology"],
+  prescriptions: ["doctor", "pharmacy"]
 };
 const SECTION_LABELS = {
   consultations: "Consultation",
