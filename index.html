@@ -3708,7 +3708,7 @@ function referralNewModal(pid) {
 
     <h4 class="font-semibold text-sm mb-2 mt-4 text-gray-700">Signing Provider</h4>
     <div class="grid grid-cols-2 gap-3">
-      <div class="col-span-2"><label class="label">Provider Name</label><input id="rf_doctor" class="input" value="${esc(CURRENT_USER.name || CURRENT_USER.email)}"></div>
+      <div class="col-span-2"><label class="label">Provider Name *</label><input id="rf_doctor" class="input" required value="" placeholder="Enter provider's full name"></div>
       <div><label class="label">Signature</label><input id="rf_signature" class="input" placeholder="Type initials or leave blank"></div>
       <div><label class="label">Date</label><input id="rf_sigDate" type="date" class="input" value="${today}"></div>
     </div>
@@ -3740,6 +3740,8 @@ async function saveReferral() {
   if (!referredTo) return toast('Referred-to facility is required', 'error');
   const reason = document.getElementById('rf_reason').value.trim();
   if (!reason) return toast('Reason for referral is required', 'error');
+  const providerName = document.getElementById('rf_doctor').value.trim();
+  if (!providerName) return toast('Provider name is required', 'error');
 
   const p = CACHE.patients.find(x => x.id === patientId);
   const data = {
@@ -3755,7 +3757,7 @@ async function saveReferral() {
     management: document.getElementById('rf_management').value.trim(),
     medications: document.getElementById('rf_meds').value.trim(),
     reason,
-    doctorName: document.getElementById('rf_doctor').value.trim(),
+    doctorName: providerName,
     signature: document.getElementById('rf_signature').value.trim(),
     sigDate: document.getElementById('rf_sigDate').value,
     createdBy: CURRENT_USER.uid,
