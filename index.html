@@ -477,6 +477,7 @@ const NAV_ITEMS = [
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
+  { key: 'mission',        label: 'Mission Employees & Students', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
 ];
 
@@ -560,7 +561,7 @@ async function renderView(key) {
     const c = document.getElementById('mainContent');
   c.innerHTML = '<div class="text-center py-10 text-gray-500">Loading…</div>';
   try {
-    if (key !== 'dashboard' && key !== 'sawyers' && key !== 'contracts') await startupCache;
+    if (key !== 'dashboard' && key !== 'sawyers' && key !== 'contracts' && key !== 'mission') await startupCache;
     if (request !== viewRequest) return;
     if (key === 'dashboard')    await viewDashboard(c);
     else if (key === 'patients')    await viewPatients(c);
@@ -578,6 +579,7 @@ async function renderView(key) {
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') await viewSawyers(c);
     else if (key === 'contracts') await viewContracts(c);
+    else if (key === 'mission') await viewMission(c);
     else if (key === 'admin')       await viewAdmin(c);
   } catch (e) {
     console.error(e);
@@ -943,6 +945,173 @@ async function viewContracts(container) {
     status.textContent = 'Contract patient records are unavailable.';
   });
 }
+
+// ---------- MISSION ----------
+const MISSION_SECTIONS = {
+  appointments: {label:'Appointments', read:['admin','reception','doctor','nurse'], write:['admin','reception']},
+  consultations: {label:'Consultations', read:['admin','doctor','nurse'], write:['doctor']},
+  triage: {label:'Triage and vitals', read:['admin','doctor','nurse'], write:['nurse','doctor']},
+  laboratory: {label:'Lab orders and results', read:['admin','doctor','nurse','lab'], write:['doctor','lab']},
+  imaging: {label:'Imaging orders and results', read:['admin','doctor','nurse','radiology'], write:['doctor','radiology']},
+  prescriptions: {label:'Prescriptions and dispensing', read:['admin','doctor','nurse','pharmacy'], write:['doctor','pharmacy']},
+  billing: {label:'Billing', read:['admin','reception','cashier'], write:['admin','reception','cashier']}
+};
+
+async function viewMission(container) {
+  const uid = auth.currentUser?.uid;
+  const role = CURRENT_USER?.role;
+  if (!uid || !NAV_ITEMS.find(item => item.key === 'mission').roles.includes(role)) return;
+  const patients = db.collection('missionPatients');
+  const mayRegister = ['admin','reception'].includes(role);
+  const panel = el(`<section class="card p-6 space-y-4">
+    <h2 class="text-xl font-bold">Mission Employees & Students</h2>
+    <p class="text-sm text-gray-600">Mission employee and student registrations with dedicated medical records.</p>
+    <p role="status" id="missionStatus" class="text-sm">Loading Mission persons…</p>
+    <div id="missionTypeTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="People type">
+      <button type="button" class="btn btn-primary" role="tab" aria-selected="true" data-type="*">All</button>
+      <button type="button" class="btn btn-secondary" role="tab" aria-selected="false" data-type="employee">Employees</button>
+      <button type="button" class="btn btn-secondary" role="tab" aria-selected="false" data-type="student">Students</button>
+    </div>
+    <label class="label">Mission employee or student <select class="input" id="missionPatient"><option value="">Choose a person</option></select></label>
+    ${mayRegister ? `<details class="border rounded p-3">
+      <summary class="font-semibold cursor-pointer">Register a mission employee or student</summary>
+      <form id="missionRegistration" class="mt-3 space-y-2">
+        <label class="label">First name <input class="input" name="firstName" maxlength="100" required></label>
+        <label class="label">Last name <input class="input" name="lastName" maxlength="100" required></label>
+        <label class="label">Date of birth <input class="input" name="dob" type="date" max="${todayStr()}"></label>
+        <label class="label">Person type
+          <select class="input" name="personType" required><option value="employee">Employee</option><option value="student">Student</option></select>
+        </label>
+        <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
+        <label class="label">Employee / student number <input class="input" name="missionRef" maxlength="100"></label>
+        <button type="submit" class="btn btn-primary">Register person</button>
+      </form>
+    </details>` : ''}
+    <div id="missionDetails" class="space-y-4"></div>
+  </section>`);
+  container.replaceChildren(panel);
+  const status = panel.querySelector('#missionStatus');
+  const picker = panel.querySelector('#missionPatient');
+  const typeTabs = panel.querySelector('#missionTypeTabs');
+  const details = panel.querySelector('#missionDetails');
+  const registration = panel.querySelector('#missionRegistration');
+  const active = () => panel.isConnected && auth.currentUser?.uid === uid;
+  let selectionVersion = 0;
+  let missionPeople = [];
+  let activeType = '*';
+
+  function renderTypeTabs() {
+    typeTabs.querySelectorAll('[data-type]').forEach(button => {
+      const selected = button.dataset.type === activeType;
+      button.classList.toggle('btn-primary', selected);
+      button.classList.toggle('btn-secondary', !selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
+  }
+
+  function renderPatientOptions(selected = '') {
+    const visiblePeople = missionPeople.filter(person => activeType === '*' || person.personType === activeType);
+    picker.replaceChildren(new Option('Choose a person', ''));
+    visiblePeople.forEach(person => {
+      const typeLabel = person.personType === 'student' ? 'Student' : 'Employee';
+      const reference = person.missionRef ? ` · ${person.missionRef}` : '';
+      picker.add(new Option(`${person.lastName || ''}, ${person.firstName || ''} · ${typeLabel}${reference}`, person.id));
+    });
+    picker.value = visiblePeople.some(person => person.id === selected) ? selected : '';
+    status.textContent = visiblePeople.length ? '' :
+      (activeType === 'student' ? 'No mission students registered.' :
+       activeType === 'employee' ? 'No mission employees registered.' : 'No mission employees or students registered.');
+  }
+
+  async function loadPatients(selected = '') {
+    const snapshot = await patients.orderBy('lastName').get({source:'server'});
+    if (!active()) return;
+    missionPeople = snapshot.docs.map(doc => ({id:doc.id, ...doc.data()}));
+    renderTypeTabs();
+    renderPatientOptions(selected);
+  }
+
+  typeTabs.onclick = event => {
+    const button = event.target.closest('[data-type]');
+    if (!button) return;
+    activeType = button.dataset.type;
+    renderTypeTabs();
+    renderPatientOptions();
+    details.replaceChildren();
+  }
+
+  async function loadRecord() {
+    const id = picker.value;
+    const version = ++selectionVersion;
+    details.replaceChildren();
+    if (!id) return;
+    const sections = Object.entries(MISSION_SECTIONS).filter(([,section]) => section.read.includes(role));
+    await Promise.all(sections.map(async ([key,section]) => {
+      const records = patients.doc(id).collection(key);
+      const card = el(`<section class="border rounded p-3"><h3 class="font-semibold">${section.label}</h3>
+        <div class="mt-2 text-sm" aria-live="polite">Loading…</div>${section.write.includes(role) ? `
+        <form class="mt-3 space-y-2"><label class="label">New entry <textarea class="input" name="note" maxlength="5000" required></textarea></label>
+        <button class="btn btn-secondary" type="submit">Save entry</button><p class="text-sm" role="status"></p></form>` : ''}</section>`);
+      details.append(card);
+      const listing = card.querySelector('[aria-live]');
+      async function refresh() {
+        const snapshot = await records.orderBy('createdAt','desc').limit(50).get({source:'server'});
+        if (!active() || selectionVersion !== version) return;
+        listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
+          const item = doc.data();
+          return `<article class="border-b py-2"><p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p><p class="whitespace-pre-wrap">${esc(item.note)}</p></article>`;
+        }).join('');
+      }
+      const form = card.querySelector('form');
+      if (form) form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('button');
+        const feedback = form.querySelector('[role="status"]');
+        const note = form.elements.note.value.trim();
+        if (!active() || selectionVersion !== version || !note || button.disabled) return;
+        button.disabled = true;
+        try {
+          await records.add({note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+          form.reset();
+          feedback.textContent = 'Entry saved.';
+          await refresh().catch(() => { feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.'; });
+        } catch { feedback.textContent = 'Could not save the entry. Check your permissions and connection.'; }
+        finally { button.disabled = false; }
+      };
+      await refresh().catch(() => { listing.textContent = 'Could not load entries.'; });
+    }));
+  }
+
+  picker.onchange = loadRecord;
+  if (registration) registration.onsubmit = async event => {
+    event.preventDefault();
+    const button = registration.querySelector('button');
+    const {firstName,lastName,dob,personType,departmentOrClass,missionRef} = Object.fromEntries(new FormData(registration));
+    if (!active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee','student'].includes(personType)) return;
+    button.disabled = true;
+    try {
+      const ref = await patients.add({
+        firstName:firstName.trim(), lastName:lastName.trim(), dob, personType,
+        departmentOrClass:departmentOrClass.trim(), missionRef:missionRef.trim(),
+        createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()
+      });
+      registration.reset();
+      activeType = personType;
+      status.textContent = `${personType === 'student' ? 'Student' : 'Employee'} registered.`;
+      await loadPatients(ref.id).then(loadRecord).catch(() => { status.textContent = 'Registered. Reopen Mission Employees & Students to refresh.'; });
+    } catch { status.textContent = 'Could not register the patient. Check your permissions and connection.'; }
+    finally { button.disabled = false; }
+  };
+  await loadPatients().catch(() => {
+    if (!active()) return;
+    if (registration) registration.closest('details').hidden = true;
+    picker.disabled = true;
+    status.textContent = 'Mission records are unavailable.';
+  });
+}
+
+
+ 
 
 // ---------- DASHBOARD ----------
 async function viewDashboard(c) {
