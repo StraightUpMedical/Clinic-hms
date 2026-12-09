@@ -956,6 +956,8 @@ const MISSION_SECTIONS = {
   prescriptions: {label:'Prescriptions and dispensing', read:['admin','doctor','nurse','pharmacy'], write:['doctor','pharmacy']},
   billing: {label:'Billing', read:['admin','reception','cashier'], write:['admin','reception','cashier']}
 };
+const SCHOOL_CLINIC_SYNC_URL = 'https://clinic-school-sync.johnkimaninyoro.workers.dev/sync';
+const SCHOOL_SYNCABLE_SECTIONS = new Set(['consultations','triage','laboratory','imaging','prescriptions']);
 
 async function viewMission(container) {
   const uid = auth.currentUser?.uid;
@@ -966,6 +968,7 @@ async function viewMission(container) {
   const panel = el(`<section class="card p-6 space-y-4">
     <h2 class="text-xl font-bold">Mission Employees & Students</h2>
     <p class="text-sm text-gray-600">Mission employee and student registrations with dedicated medical records.</p>
+    <p class="text-xs text-gray-500">New student clinical notes are copied to the school Clinic Visits record by admission number. Employee, appointment, and billing notes stay in Clinic HMS.</p>
     <p role="status" id="missionStatus" class="text-sm">Loading Mission persons…</p>
     <div id="missionTypeTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="People type">
       <button type="button" class="btn btn-primary" role="tab" aria-selected="true" data-type="*">All</button>
@@ -983,7 +986,7 @@ async function viewMission(container) {
           <select class="input" name="personType" required><option value="employee">Employee</option><option value="student">Student</option></select>
         </label>
         <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
-        <label class="label">Employee / student number <input class="input" name="missionRef" maxlength="100"></label>
+        <label class="label">Student admission number / employee number <input class="input" name="missionRef" maxlength="100"></label>
         <button type="submit" class="btn btn-primary">Register person</button>
       </form>
     </details>` : ''}
@@ -1031,6 +1034,53 @@ async function viewMission(container) {
     renderPatientOptions(selected);
   }
 
+  function canSendToSchool(person, sectionKey) {
+    return person?.personType === 'student' &&
+      Boolean(person.missionRef?.trim()) &&
+      SCHOOL_SYNCABLE_SECTIONS.has(sectionKey);
+  }
+
+  async function syncStudentNote(person, sectionKey, recordId) {
+    const user = auth.currentUser;
+    if (!user || !canSendToSchool(person, sectionKey)) throw new Error('A student admission number is required.');
+    const token = await user.getIdToken();
+    const response = await fetch(SCHOOL_CLINIC_SYNC_URL, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        missionPatientId: person.id,
+        missionRef: person.missionRef.trim(),
+        sourceRecordId: recordId,
+        section: sectionKey
+      })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || 'School copy could not be sent.');
+    await patients.doc(person.id).collection(sectionKey).doc(recordId).update({
+      schoolSyncStatus: 'synced',
+      schoolSyncRecordId: result.schoolRecordId,
+      schoolSyncAt: firebase.firestore.FieldValue.serverTimestamp(),
+      schoolSyncError: firebase.firestore.FieldValue.delete()
+    });
+  }
+
+  async function retryStudentNote(person, sectionKey, recordId, button, feedback) {
+    button.disabled = true;
+    feedback.textContent = 'Sending to school records…';
+    try {
+      await syncStudentNote(person, sectionKey, recordId);
+      feedback.textContent = 'Copied to the school Clinic Visits record.';
+      await loadRecord();
+    } catch {
+      await patients.doc(person.id).collection(sectionKey).doc(recordId).update({
+        schoolSyncStatus: 'failed',
+        schoolSyncError: 'School copy could not be sent.'
+      }).catch(() => {});
+      feedback.textContent = 'Saved in Clinic HMS. School copy failed; check the admission number and retry.';
+      button.disabled = false;
+    }
+  }
+
   typeTabs.onclick = event => {
     const button = event.target.closest('[data-type]');
     if (!button) return;
@@ -1045,6 +1095,7 @@ async function viewMission(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    const person = missionPeople.find(item => item.id === id);
     const sections = Object.entries(MISSION_SECTIONS).filter(([,section]) => section.read.includes(role));
     await Promise.all(sections.map(async ([key,section]) => {
       const records = patients.doc(id).collection(key);
@@ -1059,8 +1110,23 @@ async function viewMission(container) {
         if (!active() || selectionVersion !== version) return;
         listing.innerHTML = snapshot.empty ? 'No entries yet.' : snapshot.docs.map(doc => {
           const item = doc.data();
-          return `<article class="border-b py-2"><p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p><p class="whitespace-pre-wrap">${esc(item.note)}</p></article>`;
+          const retryable = canSendToSchool(person, key) && section.write.includes(role) && ['pending','failed'].includes(item.schoolSyncStatus);
+          const syncLabel = item.schoolSyncStatus === 'synced' ? 'Copied to school records' :
+            retryable ? 'School copy pending' : '';
+          return `<article class="border-b py-2">
+            <p class="text-xs text-gray-500">${esc(fmtDate(item.createdAt))}</p>
+            <p class="whitespace-pre-wrap">${esc(item.note)}</p>
+            ${syncLabel ? `<div class="mt-1 flex items-center gap-2 text-xs text-gray-500"><span>${syncLabel}</span>${retryable ? `<button type="button" class="btn btn-secondary text-xs" data-school-sync="${doc.id}">Retry school copy</button>` : ''}</div>` : ''}
+          </article>`;
         }).join('');
+        listing.querySelectorAll('[data-school-sync]').forEach(button => {
+          button.addEventListener('click', async () => {
+            const entry = snapshot.docs.find(doc => doc.id === button.dataset.schoolSync);
+            if (!entry) return;
+            const feedback = card.querySelector('form [role="status"]');
+            if (feedback) await retryStudentNote(person, key, entry.id, button, feedback);
+          });
+        });
       }
       const form = card.querySelector('form');
       if (form) form.onsubmit = async event => {
@@ -1071,9 +1137,27 @@ async function viewMission(container) {
         if (!active() || selectionVersion !== version || !note || button.disabled) return;
         button.disabled = true;
         try {
-          await records.add({note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+          const syncToSchool = canSendToSchool(person, key);
+          const entryRef = records.doc();
+          await entryRef.set({
+            note, createdBy:uid, createdAt:firebase.firestore.FieldValue.serverTimestamp(),
+            schoolSyncStatus: syncToSchool ? 'pending' : 'not-applicable'
+          });
           form.reset();
-          feedback.textContent = 'Entry saved.';
+          if (syncToSchool) {
+            try {
+              await syncStudentNote(person, key, entryRef.id);
+              feedback.textContent = 'Entry saved and copied to the school Clinic Visits record.';
+            } catch {
+              await entryRef.update({
+                schoolSyncStatus: 'failed',
+                schoolSyncError: 'School copy could not be sent.'
+              }).catch(() => {});
+              feedback.textContent = 'Entry saved in Clinic HMS. School copy failed; check the admission number and retry.';
+            }
+          } else {
+            feedback.textContent = 'Entry saved.';
+          }
           await refresh().catch(() => { feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.'; });
         } catch { feedback.textContent = 'Could not save the entry. Check your permissions and connection.'; }
         finally { button.disabled = false; }
