@@ -151,7 +151,6 @@ async function schoolRequest(token, path, init = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(response.status === 403 ? "School Firestore access is not configured." : "School visit could not be saved.");
-    error.status = response.status;
     throw error;
   }
   return body;
