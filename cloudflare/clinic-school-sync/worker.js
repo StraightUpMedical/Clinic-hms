@@ -274,7 +274,7 @@ async function syncVisit(request, env, origin) {
     const fields = existing ? {
       doctor: stringValue(mergeLabels(fieldString(existing, "doctor"), staffName)),
       condition: stringValue(mergeLabels(fieldString(existing, "condition"), sectionLabel)),
-      complaint: stringValue(previousComplaint ? `${previousComplaint}\\n\\n${complaintBlock}` : complaintBlock),
+      complaint: stringValue(previousComplaint ? `${previousComplaint}\n\n${complaintBlock}` : complaintBlock),
       sourceRecordId: stringValue(sourceRecordId),
       sourceRecordIds: stringArrayValue(sourceRecordIds)
     } : {
