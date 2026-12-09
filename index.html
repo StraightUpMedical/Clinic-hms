@@ -461,15 +461,15 @@ auth.onAuthStateChanged(async (user) => {
 
 // ---------- NAVIGATION ----------
 const NAV_ITEMS = [
-  { key: 'dashboard',     label: 'Dashboard',     roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','orthopedics'] },
-  { key: 'patients',      label: 'Patients',      roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','orthopedics'] },
+  { key: 'dashboard',     label: 'Dashboard',     roles: ['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'] },
+  { key: 'patients',      label: 'Patients',      roles: ['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'] },
   { key: 'appointments', label: 'Appointments', roles: ['admin','doctor','nurse','reception','cashier'] },
   { key: 'queue', label: 'Queue', roles: ['admin','doctor','nurse','reception','cashier'] },
   { key: 'nurse',         label: 'Nurse / Triage',roles: ['admin','nurse','doctor'] },
   { key: 'consultation',  label: 'Consultation',  roles: ['admin','doctor'] },
   { key: 'referral',       label: 'Referral',        roles: ['admin','doctor'] },
   { key: 'lab',           label: 'Laboratory',    roles: ['admin','lab','doctor','nurse'] },
-  { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','doctor'] },
+  { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','radio','doctor'] },
   { key: 'pharmacy',      label: 'Pharmacy',      roles: ['admin','pharmacy','doctor'] },
   { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor','ortho','orthopedics'] },
   { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception'] },
@@ -1319,7 +1319,7 @@ async function viewMission(container) {
  
 
 // ---------- APPOINTMENT REMINDERS ----------
-const APPOINTMENT_REMINDER_ROLES = new Set(['admin','doctor','reception','lab','radiology','ortho','orthopedics']);
+const APPOINTMENT_REMINDER_ROLES = new Set(['admin','doctor','reception','lab','radiology','radio','ortho','orthopedics']);
 
 function appointmentArea(appt) {
   return appt.department || 'consultation';
@@ -1333,10 +1333,10 @@ function appointmentReminderStatus(appt) {
 function appointmentVisibleToRole(appt, role, uid) {
   if (role === 'admin' || role === 'reception') return true;
   const area = appointmentArea(appt);
-  if (role === 'doctor') return appt.doctorId ? appt.doctorId === uid : area === 'consultation';
-  if (role === 'lab') return area === 'laboratory';
-  if (role === 'radiology') return area === 'radiology';
-  if (role === 'ortho' || role === 'orthopedics') return area === 'orthopedics';
+  if (role === 'doctor') return appt.doctorId ? appt.doctorId === uid : !appt.department || area === 'consultation';
+  if (role === 'lab') return !appt.department || area === 'laboratory';
+  if (role === 'radiology' || role === 'radio') return !appt.department || area === 'radiology';
+  if (role === 'ortho' || role === 'orthopedics') return !appt.department || area === 'orthopedics';
   return false;
 }
 function appointmentAreaLabel(area) {
@@ -6771,7 +6771,7 @@ async function viewAdmin(c) {
           <td>${esc(u.role||'pending')}</td>
           <td>
             <select onchange="changeRole('${u.id}', this.value)" class="input" style="width:auto">
-              ${['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','ortho','pending']
+              ${['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','pending']
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
