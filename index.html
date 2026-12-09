@@ -1737,12 +1737,13 @@ function printReportValue(value) {
 }
 
 function reportProviderId(data) {
-  return data.providerId || data.completedBy || data.doctorId || data.createdBy || data.recordedBy || data.authorId || '';
+  return data.providerId || data.completedBy || data.doctorId || data.prescriberId || data.createdBy || data.recordedBy || data.authorId || '';
 }
 
 async function loadReportProviderNames(sections) {
   const ids = [...new Set(sections.flatMap(section => section.rows)
-    .map(record => String(reportProviderId(record.data) || '').trim()).filter(Boolean))];
+    .flatMap(record => [reportProviderId(record.data), record.data.dispensedBy])
+    .map(id => String(id || '').trim()).filter(Boolean))];
   const names = {};
   await Promise.all(ids.map(async id => {
     try {
@@ -1763,12 +1764,14 @@ function printReportRows(records, providerNames = {}, showProvider = true) {
     const data = record.data;
     const date = data.createdAt || data.date || data.updatedAt;
     const providerId = reportProviderId(data);
-    const provider = data.providerName || data.doctorName || providerNames[providerId] || '—';
+    const provider = data.providerName || data.doctorName || data.prescriberName || providerNames[providerId] || '—';
+    const dispensedBy = data.dispensedByName || providerNames[data.dispensedBy] || '';
     const fields = Object.entries(data)
-      .filter(([key,value]) => !['patientId','createdAt','updatedAt','createdBy','updatedBy','providerId','providerName','providerRole','doctorId','doctorName','completedBy','calledBy','seenBy','cancelledBy','postponedBy','recordedBy','authorId','role'].includes(key) && value != null && value !== '')
+      .filter(([key,value]) => !['patientId','createdAt','updatedAt','createdBy','updatedBy','providerId','providerName','providerRole','doctorId','doctorName','prescriberId','prescriberName','dispensedBy','dispensedByName','completedBy','calledBy','seenBy','cancelledBy','postponedBy','recordedBy','authorId','role'].includes(key) && value != null && value !== '')
       .map(([key,value]) => `<li><b>${esc(key.replace(/([A-Z])/g,' $1').replace(/^./,letter => letter.toUpperCase()))}:</b> ${esc(printReportValue(value))}</li>`)
       .join('');
-    return `<tr><td>${esc(date ? fmtDate(date) : '—')}</td>${showProvider ? `<td>${esc(provider)}</td>` : ''}<td><ul>${fields || '<li>No details recorded.</li>'}</ul></td></tr>`;
+    const dispensedLine = dispensedBy ? `<li><b>Dispensed by:</b> ${esc(dispensedBy)}</li>` : '';
+    return `<tr><td>${esc(date ? fmtDate(date) : '—')}</td>${showProvider ? `<td>${esc(provider)}</td>` : ''}<td><ul>${dispensedLine}${fields || (dispensedLine ? '' : '<li>No details recorded.</li>')}</ul></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 
@@ -4816,6 +4819,18 @@ async function viewPharmacy(c) {
   const rxs = rxSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const pending = rxs.filter(r => r.status === 'pending');
   const dispensed = rxs.filter(r => r.status === 'dispensed');
+  const recentDispensed = dispensed.slice(0,20);
+  const dispensedByIds = [...new Set(recentDispensed.map(r => r.dispensedBy).filter(Boolean))];
+  const dispensedByNames = {};
+  await Promise.all(dispensedByIds.map(async uid => {
+    try {
+      const user = await db.collection('users').doc(uid).get();
+      if (user.exists) {
+        const profile = user.data();
+        dispensedByNames[uid] = profile.name || profile.fullName || profile.email || '';
+      }
+    } catch (error) { console.warn('Dispenser name could not be loaded.'); }
+  }));
   const lowStock = CACHE.drugs.filter(d => (d.stock||0) <= (d.reorder||0));
 const alerts = getExpiryAlerts(CACHE.drugs);
   c.innerHTML = `
@@ -4876,13 +4891,14 @@ ${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yel
 
     <div class="card p-4">
       <h3 class="font-semibold mb-2">Recently Dispensed</h3>
-      ${dispensed.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Items</th></tr></thead><tbody>
-        ${dispensed.slice(0,20).map(r => {
+      ${recentDispensed.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Items</th><th>Dispensed by</th></tr></thead><tbody>
+        ${recentDispensed.map(r => {
           const p = CACHE.patients.find(x => x.id === r.patientId);
           return `<tr>
             <td>${fmtDate(r.dispensedAt||r.createdAt)}</td>
             <td>${esc(p ? patientName(p) : '—')}</td>
             <td>${esc((r.items||[]).map(i=>`${i.name} x${i.qty}`).join(', '))}</td>
+            <td>${esc(r.dispensedByName || dispensedByNames[r.dispensedBy] || '—')}</td>
           </tr>`;
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">None.</p>'}
@@ -5131,7 +5147,8 @@ async function confirmDispense(rxId) {
   batch.update(db.collection('prescriptions').doc(rxId), {
     status: 'dispensed',
     dispensedAt: firebase.firestore.FieldValue.serverTimestamp(),
-    dispensedBy: CURRENT_USER.uid
+    dispensedBy: CURRENT_USER.uid,
+    dispensedByName: CURRENT_USER.name || CURRENT_USER.fullName || CURRENT_USER.email || ''
   });
 
   await batch.commit();
