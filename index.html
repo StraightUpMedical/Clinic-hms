@@ -109,24 +109,47 @@
     .clinic-header .btn-secondary { background: #ffffff12; border-color: #ffffff35; color: #f5fbff; }
     .clinic-header .btn-secondary:hover { background: #ffffff28; }
     #navTabs {
-      gap: .36rem;
-      padding: .64rem clamp(.8rem, 3vw, 2.5rem);
+      position: relative;
+      display: block;
+      overflow: visible;
+      padding: .62rem clamp(.8rem, 3vw, 2.5rem);
       border-color: var(--line);
       box-shadow: 0 3px 10px #132b4109;
-      scrollbar-width: thin;
-      scrollbar-color: #aec6d1 transparent;
+      z-index: 20;
     }
-    #navTabs button {
-      flex: 0 0 auto;
-      min-height: 40px;
-      padding: .55rem .8rem;
-      border: 1px solid transparent;
-      border-radius: 8px;
-      color: #3e566b;
-      font-weight: 600;
+    .nav-toolbar { display: flex; align-items: center; gap: .75rem; }
+    #navTabs .nav-menu-toggle {
+      display: inline-flex; align-items: center; gap: .7rem; min-height: 42px;
+      padding: .55rem .85rem; border: 1px solid #cfe0e6; border-radius: 10px;
+      background: #fff; color: #244158; font-weight: 700; box-shadow: 0 1px 3px #132b410a;
     }
-    #navTabs button:hover { background: #eff5f9; color: var(--ink); }
-    #navTabs button.tab-active { background: var(--brand-soft); border-color: #b8dcd8; color: #064d50; font-weight: 700; }
+    #navTabs .nav-menu-toggle:hover { background: #f2f8f8; border-color: #9bc9c6; }
+    .nav-menu-current { padding-left: .7rem; border-left: 1px solid #dce6ee; color: #075e62; }
+    .nav-menu-hint { color: #718397; font-size: .82rem; }
+    .nav-menu-panel {
+      position: absolute; top: calc(100% - .1rem); left: clamp(.8rem, 3vw, 2.5rem);
+      width: min(980px, calc(100vw - 2rem)); max-height: min(70vh, 640px); overflow-y: auto;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: .8rem;
+      padding: 1rem; border: 1px solid #dce6ee; border-radius: 14px; background: #fff;
+      box-shadow: 0 18px 45px #10273d25;
+    }
+    .nav-menu-group { min-width: 0; padding: .35rem; }
+    .nav-menu-group h3 { margin: 0 0 .4rem; padding: .35rem .55rem; color: #718397; font-size: .7rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    #navTabs .nav-item {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      min-height: 38px; padding: .48rem .6rem; border: 1px solid transparent; border-radius: 8px;
+      color: #3e566b; font-size: .86rem; font-weight: 600; text-align: left; white-space: normal;
+    }
+    #navTabs .nav-item:hover { background: #f1f7f8; color: #075e62; }
+    #navTabs .nav-item.tab-active { background: var(--brand-soft); border-color: #b8dcd8; color: #064d50; font-weight: 750; }
+    .nav-item-check { color: #087579; font-size: .75rem; }
+    @media (max-width: 520px) {
+      #navTabs { padding: .55rem .75rem; }
+      .nav-menu-hint { display: none; }
+      .nav-menu-panel { left: .75rem; width: calc(100vw - 1.5rem); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; padding: .6rem; }
+      #navTabs .nav-menu-toggle { min-height: 40px; }
+      .nav-menu-group { padding: .2rem; }
+    }
     #mainContent {
       width: 100%;
       max-width: 1450px;
@@ -499,23 +522,69 @@ const NAV_ITEMS = [
 
 function buildNav() {
   const nav = document.getElementById('navTabs');
-  nav.innerHTML = '';
-  NAV_ITEMS.filter(i => i.roles.includes(CURRENT_USER.role)).forEach(item => {
-    const btn = document.createElement('button');
-    btn.className = 'px-4 py-3 text-sm whitespace-nowrap';
-    btn.textContent = item.key === 'contracts' && CURRENT_USER.role === 'finance' ? 'Finance' : item.label;
-    btn.dataset.key = item.key;
-    btn.onclick = () => renderView(item.key);
-    nav.appendChild(btn);
-  });
+  const allowed = NAV_ITEMS.filter(item => item.roles.includes(CURRENT_USER.role));
+  const groups = [
+    {label:'Overview', keys:['dashboard']},
+    {label:'Patient flow', keys:['patients','appointments','queue']},
+    {label:'Clinical care', keys:['nurse','consultation','referral']},
+    {label:'Departments', keys:['lab','radiology','pharmacy','supplies','orthopedics']},
+    {label:'Finance', keys:['payments','invoices','reports','dailyFinancialReports','contracts']},
+    {label:'Special clinics', keys:['sawyers','sumGirls','mission']},
+    {label:'Administration', keys:['admin']}
+  ];
+  nav.innerHTML = `
+    <div class="nav-toolbar">
+      <button id="navMenuToggle" class="nav-menu-toggle" type="button" aria-expanded="false" aria-controls="navMenuPanel" onclick="toggleNavMenu()">
+        <span aria-hidden="true">☰</span><span>Pages</span><span class="nav-menu-current" id="navCurrentLabel">Dashboard</span><span aria-hidden="true">▾</span>
+      </button>
+      <span class="nav-menu-hint">Choose a page by workflow or department</span>
+    </div>
+    <div id="navMenuPanel" class="nav-menu-panel hidden">
+      ${groups.map(group => {
+        const items = allowed.filter(item => group.keys.includes(item.key));
+        if (!items.length) return '';
+        return `<section class="nav-menu-group"><h3>${esc(group.label)}</h3>${items.map(item => {
+          const label = item.key === 'contracts' && CURRENT_USER.role === 'finance' ? 'Finance' : item.label;
+          return `<button type="button" class="nav-item" data-key="${item.key}" onclick="navigateFromMenu('${item.key}')"><span>${esc(label)}</span><span class="nav-item-check" aria-hidden="true"></span></button>`;
+        }).join('')}</section>`;
+      }).join('')}
+    </div>`;
+  setActiveTab(CURRENT_VIEW || 'dashboard');
+}
+
+function toggleNavMenu() {
+  const panel = document.getElementById('navMenuPanel');
+  const toggle = document.getElementById('navMenuToggle');
+  if (!panel || !toggle) return;
+  const open = panel.classList.toggle('hidden') === false;
+  toggle.setAttribute('aria-expanded', String(open));
+}
+
+function closeNavMenu() {
+  const panel = document.getElementById('navMenuPanel');
+  const toggle = document.getElementById('navMenuToggle');
+  if (panel) panel.classList.add('hidden');
+  if (toggle) toggle.setAttribute('aria-expanded', 'false');
+}
+
+function navigateFromMenu(key) {
+  closeNavMenu();
+  renderView(key);
 }
 
 function setActiveTab(key) {
-  document.querySelectorAll('#navTabs button').forEach(b => {
-    b.classList.toggle('tab-active', b.dataset.key === key);
+  const current = NAV_ITEMS.find(item => item.key === key);
+  const label = current?.key === 'contracts' && CURRENT_USER?.role === 'finance' ? 'Finance' : (current?.label || 'Dashboard');
+  const currentLabel = document.getElementById('navCurrentLabel');
+  if (currentLabel) currentLabel.textContent = label;
+  document.querySelectorAll('#navTabs .nav-item').forEach(button => {
+    const active = button.dataset.key === key;
+    button.classList.toggle('tab-active', active);
+    const check = button.querySelector('.nav-item-check');
+    if (check) check.textContent = active ? 'CURRENT' : '';
   });
+  closeNavMenu();
 }
-
 // ---------- CACHE ----------
 function queryCachedPatients() {
   return db.collection('patients').orderBy('createdAt', 'desc').limit(500).get();
