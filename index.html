@@ -482,8 +482,8 @@ const NAV_ITEMS = [
   { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','radio','doctor'] },
   { key: 'pharmacy',      label: 'Pharmacy',      roles: ['admin','pharmacy','doctor'] },
   { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor','ortho','orthopedics'] },
-  { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception'] },
-  { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception'] },
+  { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception','finance'] },
+  { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception','finance'] },
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'sumGirls', label: 'SUM Children Home Girls', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
@@ -566,7 +566,7 @@ function patientName(p) { return `${p.firstName || ''} ${p.lastName || ''}`.trim
 
 // ---------- VIEW ROUTER ----------
 async function renderView(key) {
-  if (CURRENT_USER?.role === 'finance' && key !== 'contracts') key = 'contracts';
+  if (CURRENT_USER?.role === 'finance' && !['contracts','payments','invoices'].includes(key)) key = 'contracts';
   const request = ++viewRequest;
   CURRENT_VIEW = key;
   setActiveTab(key);
@@ -5515,7 +5515,7 @@ async function deletePayment(paymentId) {
           const pt = CACHE.patients.find(x => x.id === p.patientId);
           return `<tr>
             <td>${fmtDate(p.createdAt)}</td>
-            <td>${esc(pt ? patientName(pt) : '—')}</td>
+            <td>${esc(pt ? patientName(pt) : p.patientName || p.patientId || '—')}</td>
             <td>${esc(p.mode)}</td>
             <td>${esc(p.mpesaCode||p.shaRef||p.receipt||'')}</td>
             <td><b>KES ${(p.amount||0).toLocaleString()}</b></td>
@@ -5535,7 +5535,7 @@ async function deletePayment(paymentId) {
           const pt = CACHE.patients.find(x => x.id === p.patientId);
           return `<tr>
             <td>${fmtDate(p.createdAt)}</td>
-            <td>${esc(pt ? patientName(pt) : '—')}</td>
+            <td>${esc(pt ? patientName(pt) : p.patientName || p.patientId || '—')}</td>
             <td>${esc(p.mode)}</td>
             <td>KES ${(p.amount||0).toLocaleString()}</td>
             <td class="whitespace-nowrap">
@@ -5554,8 +5554,9 @@ function payNewModal(pid) {
   openModal(`
     <h3 class="text-xl font-bold mb-4">Record Payment</h3>
     <div class="mb-3">
-      <label class="label">Patient *</label>
-      <input id="pay_patient" class="input" placeholder="Type name…" ${pid?'disabled':''}>
+      <label class="label">Patient name *</label>
+      <input id="pay_patient" class="input" placeholder="${CURRENT_USER.role === 'finance' ? 'Enter patient name' : 'Type name…'}" ${pid?'disabled':''}>
+      ${CURRENT_USER.role === 'finance' ? '<label class="label mt-2">Patient number / reference <input id="pay_patient_ref" class="input" placeholder="Optional"></label>' : ''}
       <div id="pay_patient_list" class="border rounded mt-1 max-h-40 overflow-y-auto"></div>
     </div>
 
@@ -5587,10 +5588,12 @@ function payNewModal(pid) {
       <button onclick="savePayment()" class="btn btn-primary">Save & Print Receipt</button>
     </div>
   `, 'max-w-2xl');
-  patientPicker('pay_patient', () => {});
+  if (CURRENT_USER.role !== 'finance') patientPicker('pay_patient', () => {});
   if (pid) {
     const p = CACHE.patients.find(x => x.id === pid);
-    if (p) { const inp = document.getElementById('pay_patient'); inp.value = patientName(p); inp.dataset.patientId = pid; }
+    const inp = document.getElementById('pay_patient');
+    if (CURRENT_USER.role === 'finance') { inp.dataset.patientId = pid; const ref = document.getElementById('pay_patient_ref'); if (ref) ref.value = pid; }
+    if (p) { inp.value = patientName(p); inp.dataset.patientId = pid; }
   }
   addPayItem();
   payModeChange();
@@ -5621,8 +5624,11 @@ function payModeChange() {
 
 async function savePayment() {
   const inp = document.getElementById('pay_patient');
-  const patientId = inp.dataset.patientId;
-  if (!patientId) return toast('Select patient', 'error');
+  const isFinance = CURRENT_USER.role === 'finance';
+  const selected = selectedPatient('pay_patient');
+  const patientNameValue = isFinance ? inp.value.trim() : (selected ? patientName(selected) : '');
+  const patientId = isFinance ? (document.getElementById('pay_patient_ref')?.value.trim() || '') : inp.dataset.patientId;
+  if (isFinance ? !patientNameValue : !patientId) return toast(isFinance ? 'Enter patient name' : 'Select patient', 'error');
     // 🔒 Check day lock
   const today = todayStr();
   try {
@@ -5639,9 +5645,9 @@ async function savePayment() {
   if (!amount) return toast('Enter amount', 'error');
   const mode = document.getElementById('pay_mode').value;
   const receiptNo = 'R' + Date.now().toString().slice(-8);
-  const visit = await getOrCreateTodayVisit(patientId);
+  const visit = isFinance || !patientId ? null : await getOrCreateTodayVisit(patientId);
   const data = {
-    patientId, visitId: visit.id, date: todayStr(),
+    patientId, patientName: patientNameValue, visitId: visit?.id || null, date: todayStr(),
     items, amount, mode, receipt: receiptNo,
     mpesaCode: document.getElementById('pay_mpesa')?.value.trim() || '',
     shaMember: document.getElementById('pay_sha_member')?.value.trim() || '',
@@ -5672,8 +5678,8 @@ async function printReceipt(paymentId) {
       <div style="font-size:12px">
         Receipt: <b>${esc(p.receipt)}</b><br>
         Date: ${fmtDate(p.createdAt)}<br>
-        Patient: ${esc(pt ? patientName(pt) : '—')}<br>
-        Number: ${esc(pt?.number||'')}<br>
+        Patient: ${esc(pt ? patientName(pt) : p.patientName || '—')}<br>
+        Number: ${esc(pt?.number || p.patientId || '')}<br>
         Mode: <b>${esc(p.mode)}</b>
         ${p.mpesaCode ? `<br>Mpesa: ${esc(p.mpesaCode)}` : ''}
         ${p.shaMember ? `<br>SHA Member: ${esc(p.shaMember)}<br>SHA Ref: ${esc(p.shaRef||'')}` : ''}
@@ -6424,6 +6430,7 @@ function invFilter(s) { INV_STATUS_FILTER = s; renderView('invoices'); }
 
 async function nextInvoiceNumber() {
   const year = new Date().getFullYear();
+  if (CURRENT_USER.role === 'finance') return `INV-${year}-F${Date.now()}`;
   const ref = db.collection('counters').doc('invoices_' + year);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -6434,7 +6441,7 @@ async function nextInvoiceNumber() {
 }
 
 async function newInvoiceModal() {
-  await refreshPatients();
+  if (CURRENT_USER.role !== 'finance') await refreshPatients();
   const today = todayStr();
   const dueDate = new Date(); dueDate.setDate(dueDate.getDate() + 14);
 
@@ -6442,8 +6449,9 @@ async function newInvoiceModal() {
     <h3 class="text-xl font-bold mb-4">New Invoice (Draft)</h3>
 
     <div class="mb-3">
-      <label class="label">Patient *</label>
-      <input id="inv_patient" class="input" placeholder="Type name…">
+      <label class="label">Patient name *</label>
+      <input id="inv_patient" class="input" placeholder="${CURRENT_USER.role === 'finance' ? 'Enter patient name' : 'Type name…'}">
+      ${CURRENT_USER.role === 'finance' ? '<label class="label mt-2">Patient number / reference <input id="inv_patient_ref" class="input" placeholder="Optional"></label>' : ''}
       <div id="inv_patient_list" class="border rounded mt-1 max-h-40 overflow-y-auto"></div>
     </div>
 
@@ -6468,7 +6476,7 @@ async function newInvoiceModal() {
     </div>
   `, 'max-w-3xl');
 
-  patientPicker('inv_patient', () => {});
+  if (CURRENT_USER.role !== 'finance') patientPicker('inv_patient', () => {});
   addInvItem();
 }
 
@@ -6498,8 +6506,10 @@ function updateInvTotal() {
 
 async function saveInvoice(status) {
   const inp = document.getElementById('inv_patient');
-  const patientId = inp.dataset.patientId;
-  if (!patientId) return toast('Select a patient', 'error');
+  const isFinance = CURRENT_USER.role === 'finance';
+  const patientId = isFinance ? (document.getElementById('inv_patient_ref')?.value.trim() || '') : inp.dataset.patientId;
+  const enteredPatientName = inp.value.trim();
+  if (isFinance ? !enteredPatientName : !patientId) return toast(isFinance ? 'Enter patient name' : 'Select a patient', 'error');
 
   const rows = [...document.querySelectorAll('#inv_items > div')];
   const items = rows.map(r => {
@@ -6518,7 +6528,7 @@ async function saveInvoice(status) {
   await db.collection('invoices').add({
     number,
     patientId,
-    patientName: p ? patientName(p) : inp.value.trim(),
+    patientName: isFinance ? enteredPatientName : (p ? patientName(p) : enteredPatientName),
     date: document.getElementById('inv_date').value,
     dueDate: document.getElementById('inv_due').value,
     notes: document.getElementById('inv_notes').value.trim(),
@@ -6687,11 +6697,12 @@ async function invoicePaymentConfirm(invoiceId) {
   // record into payments collection (unified with the rest of the app)
   const p = CACHE.patients.find(x => x.id === inv.patientId);
   const receiptNo = 'R' + Date.now().toString().slice(-8);
-  const visit = await getOrCreateTodayVisit(inv.patientId);
+  const visit = CURRENT_USER.role === 'finance' || !inv.patientId ? null : await getOrCreateTodayVisit(inv.patientId);
 
   await db.collection('payments').add({
-    patientId: inv.patientId,
-    visitId: visit.id,
+    patientId: inv.patientId || '',
+    patientName: inv.patientName || '',
+    visitId: visit?.id || null,
     date: todayStr(),
     items: (inv.items||[]).map(i => ({ desc: i.desc, amount: i.lineTotal })),
     amount,
