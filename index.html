@@ -484,6 +484,7 @@ const NAV_ITEMS = [
   { key: 'lab',           label: 'Laboratory',    roles: ['admin','lab','doctor','nurse'] },
   { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','radio','doctor'] },
   { key: 'pharmacy',      label: 'Pharmacy',      roles: ['admin','pharmacy','doctor'] },
+  { key: 'supplies', label: 'Supplies', roles: ['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'] },
   { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor','ortho','orthopedics'] },
   { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception','finance'] },
   { key: 'invoices', label: 'Invoices', roles: ['admin','cashier','reception','finance'] },
@@ -589,6 +590,7 @@ async function renderView(key) {
     else if (key === 'lab')         await viewLab(c);
     else if (key === 'radiology')   await viewRadiology(c);
     else if (key === 'pharmacy')    await viewPharmacy(c);
+    else if (key === 'supplies') await viewSupplies(c);
     else if (key === 'orthopedics') await viewOrthopedics(c);
     else if (key === 'payments')    await viewPayments(c);
     else if (key === 'invoices') await viewInvoices(c);  
@@ -4819,6 +4821,133 @@ function getExpiryAlerts(drugs) {
   });
   return { expired, urgent, soon };
 } 
+// ============================================================
+// CLINIC SUPPLIES
+// ============================================================
+function mayIssueSupplies() {
+  return Boolean(CURRENT_USER && CURRENT_USER.role !== 'finance' && CURRENT_USER.role !== 'pending');
+}
+
+async function viewSupplies(c) {
+  if (!mayIssueSupplies()) return toast('You do not have access to supplies', 'error');
+  const [supplySnap, issueSnap] = await Promise.all([
+    db.collection('supplies').orderBy('name').get(),
+    db.collection('supplyIssues').orderBy('createdAt', 'desc').limit(50).get()
+  ]);
+  const supplies = supplySnap.docs.map(d => ({id:d.id, ...d.data()}));
+  const issues = issueSnap.docs.map(d => ({id:d.id, ...d.data()}));
+  const canManage = ['admin','pharmacy'].includes(CURRENT_USER.role);
+  c.innerHTML = `
+    <div class="flex justify-between items-center mb-4 flex-wrap gap-2">
+      <div><h2 class="text-2xl font-bold">Clinic Supplies</h2><p class="text-sm text-gray-500">Issue non-medication supplies and keep a stock record.</p></div>
+      ${canManage ? '<button onclick="newSupplyModal()" class="btn btn-primary">+ Add Supply</button>' : ''}
+    </div>
+    <div class="card p-4 mb-4">
+      <h3 class="font-semibold mb-2">Supply Stock (${supplies.length})</h3>
+      ${supplies.length ? `<table><thead><tr><th>Supply</th><th>Unit</th><th>In stock</th><th>Reorder at</th><th>Action</th></tr></thead><tbody>
+        ${supplies.map(item => `<tr><td>${esc(item.name||'')}</td><td>${esc(item.unit||'unit')}</td><td>${Number(item.stock||0)}</td><td>${Number(item.reorder||0)}</td><td class="flex gap-3">
+          <button onclick="issueSupplyModal('${item.id}')" class="text-blue-700 text-sm">Issue</button>
+          ${canManage ? `<button onclick="editSupplyModal('${item.id}')" class="text-gray-600 text-sm">Manage</button>` : ''}
+        </td></tr>`).join('')}
+      </tbody></table>` : '<p class="text-gray-500">No supply items have been added yet. Ask admin or pharmacy to add the clinic stock list.</p>'}
+    </div>
+    <div class="card p-4">
+      <h3 class="font-semibold mb-2">Recent Supply Issues</h3>
+      ${issues.length ? `<table><thead><tr><th>Date</th><th>Supply</th><th>Quantity</th><th>Patient</th><th>Purpose</th><th>Issued by</th></tr></thead><tbody>
+        ${issues.map(issue => `<tr><td>${fmtDate(issue.createdAt)}</td><td>${esc(issue.supplyName||'')}</td><td>${Number(issue.quantity||0)} ${esc(issue.unit||'')}</td><td>${esc(issue.patientName||'—')}</td><td>${esc(issue.purpose||'—')}</td><td>${esc(issue.issuedByName||'—')}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="text-gray-500">No supplies have been issued yet.</p>'}
+    </div>`;
+}
+
+function newSupplyModal() {
+  if (!['admin','pharmacy'].includes(CURRENT_USER?.role)) return toast('Only admin or pharmacy can add supplies', 'error');
+  openModal(`<h3 class="text-xl font-bold mb-3">Add Supply</h3>
+    <div class="grid grid-cols-2 gap-3">
+      <label class="label col-span-2">Supply name *<input id="supply_name" class="input" maxlength="120" placeholder="e.g. Gauze bandage"></label>
+      <label class="label">Unit<input id="supply_unit" class="input" maxlength="30" value="piece" placeholder="piece, box, pair"></label>
+      <label class="label">Starting stock<input id="supply_stock" class="input" type="number" min="0" step="1" value="0"></label>
+      <label class="label">Reorder level<input id="supply_reorder" class="input" type="number" min="0" step="1" value="0"></label>
+    </div><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveNewSupply()" class="btn btn-primary">Save supply</button></div>`, 'max-w-xl');
+}
+
+async function saveNewSupply() {
+  if (!['admin','pharmacy'].includes(CURRENT_USER?.role)) return toast('Only admin or pharmacy can add supplies', 'error');
+  const name = document.getElementById('supply_name')?.value.trim() || '';
+  const unit = document.getElementById('supply_unit')?.value.trim() || 'piece';
+  const stock = Number(document.getElementById('supply_stock')?.value);
+  const reorder = Number(document.getElementById('supply_reorder')?.value);
+  if (!name) return toast('Enter a supply name', 'error');
+  if (!Number.isInteger(stock) || stock < 0 || !Number.isInteger(reorder) || reorder < 0) return toast('Stock values must be whole numbers at least zero', 'error');
+  try {
+    await db.collection('supplies').add({name, unit, stock, reorder, createdBy:CURRENT_USER.uid, createdAt:firebase.firestore.FieldValue.serverTimestamp(), updatedBy:CURRENT_USER.uid, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    closeModal(); toast('Supply added', 'success'); renderView('supplies');
+  } catch (error) { console.error('Supply creation failed:', error); toast('Could not save supply. Check your access and connection.', 'error'); }
+}
+
+async function editSupplyModal(id) {
+  if (!['admin','pharmacy'].includes(CURRENT_USER?.role)) return toast('Only admin or pharmacy can manage supplies', 'error');
+  const doc = await db.collection('supplies').doc(id).get();
+  if (!doc.exists) return toast('Supply not found', 'error');
+  const item = doc.data();
+  openModal(`<h3 class="text-xl font-bold mb-3">Manage Supply</h3>
+    <div class="grid grid-cols-2 gap-3">
+      <label class="label col-span-2">Supply name *<input id="supply_name" class="input" maxlength="120" value="${esc(item.name||'')}"></label>
+      <label class="label">Unit<input id="supply_unit" class="input" maxlength="30" value="${esc(item.unit||'piece')}"></label>
+      <label class="label">Current stock<input id="supply_stock" class="input" type="number" min="0" step="1" value="${Number(item.stock||0)}"></label>
+      <label class="label">Reorder level<input id="supply_reorder" class="input" type="number" min="0" step="1" value="${Number(item.reorder||0)}"></label>
+    </div><p class="text-xs text-gray-500 mt-2">Use current stock to receive stock or correct a count.</p>
+    <div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveSupplyDetails('${id}')" class="btn btn-primary">Save changes</button></div>`, 'max-w-xl');
+}
+
+async function saveSupplyDetails(id) {
+  if (!['admin','pharmacy'].includes(CURRENT_USER?.role)) return toast('Only admin or pharmacy can manage supplies', 'error');
+  const name = document.getElementById('supply_name')?.value.trim() || '';
+  const unit = document.getElementById('supply_unit')?.value.trim() || 'piece';
+  const stock = Number(document.getElementById('supply_stock')?.value);
+  const reorder = Number(document.getElementById('supply_reorder')?.value);
+  if (!name) return toast('Enter a supply name', 'error');
+  if (!Number.isInteger(stock) || stock < 0 || !Number.isInteger(reorder) || reorder < 0) return toast('Stock values must be whole numbers at least zero', 'error');
+  try {
+    await db.collection('supplies').doc(id).update({name, unit, stock, reorder, updatedBy:CURRENT_USER.uid, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    closeModal(); toast('Supply stock updated', 'success'); renderView('supplies');
+  } catch (error) { console.error('Supply update failed:', error); toast('Could not update supply. Check your access and connection.', 'error'); }
+}
+
+async function issueSupplyModal(id) {
+  if (!mayIssueSupplies()) return toast('You do not have access to issue supplies', 'error');
+  const doc = await db.collection('supplies').doc(id).get();
+  if (!doc.exists) return toast('Supply not found', 'error');
+  const item = doc.data();
+  openModal(`<h3 class="text-xl font-bold mb-2">Issue Supply</h3><p class="text-sm text-gray-600 mb-3">${esc(item.name||'')} · Available: <b>${Number(item.stock||0)} ${esc(item.unit||'piece')}</b></p>
+    <div class="grid grid-cols-2 gap-3">
+      <label class="label">Quantity *<input id="issue_quantity" class="input" type="number" min="1" step="1" value="1"></label>
+      <label class="label">Patient (optional)<input id="issue_patient" class="input" maxlength="150" placeholder="Patient name"></label>
+      <label class="label col-span-2">Purpose / notes<input id="issue_purpose" class="input" maxlength="250" placeholder="e.g. Dressing supplies"></label>
+    </div><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="confirmSupplyIssue('${id}')" class="btn btn-primary">Record issue</button></div>`, 'max-w-xl');
+}
+
+async function confirmSupplyIssue(id) {
+  if (!mayIssueSupplies()) return toast('You do not have access to issue supplies', 'error');
+  const quantity = Number(document.getElementById('issue_quantity')?.value);
+  const patientName = document.getElementById('issue_patient')?.value.trim() || '';
+  const purpose = document.getElementById('issue_purpose')?.value.trim() || '';
+  if (!Number.isInteger(quantity) || quantity <= 0) return toast('Enter a whole quantity greater than zero', 'error');
+  const supplyRef = db.collection('supplies').doc(id);
+  const issueRef = db.collection('supplyIssues').doc();
+  try {
+    await db.runTransaction(async transaction => {
+      const snapshot = await transaction.get(supplyRef);
+      if (!snapshot.exists) throw new Error('Supply not found');
+      const item = snapshot.data();
+      const stock = Number(item.stock||0);
+      if (stock < quantity) throw new Error(`Only ${stock} ${item.unit||'piece'} available`);
+      transaction.update(supplyRef, {stock:stock-quantity, lastIssueId:issueRef.id, updatedBy:CURRENT_USER.uid, updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      transaction.set(issueRef, {supplyId:id, supplyName:item.name||'', quantity, unit:item.unit||'piece', patientName, purpose, issuedBy:CURRENT_USER.uid, issuedByName:CURRENT_USER.name||CURRENT_USER.fullName||CURRENT_USER.email||'', issuedByRole:CURRENT_USER.role, createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    });
+    closeModal(); toast('Supply issue recorded', 'success'); renderView('supplies');
+  } catch (error) { console.error('Supply issue failed:', error); toast(error.message||'Could not record supply issue. Check your access and connection.', 'error'); }
+}
+
 // ============================================================
 // PHARMACY MODULE
 // ============================================================
