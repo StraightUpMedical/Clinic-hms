@@ -508,6 +508,7 @@ const NAV_ITEMS = [
   { key: 'radiology',     label: 'Radiology',     roles: ['admin','radiology','radio','doctor'] },
   { key: 'pharmacy',      label: 'Pharmacy',      roles: ['admin','pharmacy','doctor'] },
   { key: 'stockReceipts', label: 'Stock Receipts', roles: ['admin','finance','pharmacy'] },
+  { key: 'stockRequests', label: 'Restock Requests', roles: ['admin','finance','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'] },
   { key: 'supplies', label: 'Supplies', roles: ['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'] },
   { key: 'orthopedics',   label: 'Orthopedics',   roles: ['admin','doctor','ortho','orthopedics'] },
   { key: 'payments',      label: 'Payments',      roles: ['admin','cashier','reception','finance'] },
@@ -529,7 +530,7 @@ function buildNav() {
     {label:'Patient flow', keys:['patients','appointments','queue']},
     {label:'Clinical care', keys:['nurse','consultation','referral']},
     {label:'Departments', keys:['lab','radiology','pharmacy','supplies','orthopedics']},
-    {label:'Finance', keys:['payments','invoices','reports','dailyFinancialReports','contracts','stockReceipts']},
+    {label:'Finance', keys:['payments','invoices','reports','dailyFinancialReports','contracts','stockReceipts','stockRequests']},
     {label:'Special clinics', keys:['sawyers','sumGirls','mission']},
     {label:'Administration', keys:['admin']}
   ];
@@ -546,11 +547,18 @@ function buildNav() {
         if (!items.length) return '';
         return `<section class="nav-menu-group"><h3>${esc(group.label)}</h3>${items.map(item => {
           const label = item.key === 'contracts' && CURRENT_USER.role === 'finance' ? 'Finance' : item.label;
-          return `<button type="button" class="nav-item" data-key="${item.key}" onclick="navigateFromMenu('${item.key}')"><span>${esc(label)}</span><span class="nav-item-check" aria-hidden="true"></span></button>`;
+          return `<button type="button" class="nav-item" data-key="${item.key}" onclick="navigateFromMenu('${item.key}')"><span>${esc(label)}</span>${item.key==='stockRequests'?'<span id="restockRequestBadge" class="badge bg-amber-100 text-amber-700 hidden"></span>':''}<span class="nav-item-check" aria-hidden="true"></span></button>`;
         }).join('')}</section>`;
       }).join('')}
     </div>`;
   setActiveTab(CURRENT_VIEW || 'dashboard');
+  refreshRestockRequestBadge();
+}
+
+async function refreshRestockRequestBadge(){
+  const badge=document.getElementById('restockRequestBadge');
+  if(!badge||!['admin','finance'].includes(CURRENT_USER?.role))return;
+  try{const snap=await db.collection('stockRequests').where('status','==','pending').get();badge.textContent=String(snap.size);badge.classList.toggle('hidden',snap.empty)}catch(error){console.warn('Restock request count could not be loaded.')}
 }
 
 function toggleNavMenu() {
@@ -641,7 +649,7 @@ function patientName(p) { return `${p.firstName || ''} ${p.lastName || ''}`.trim
 
 // ---------- VIEW ROUTER ----------
 async function renderView(key) {
-  if (CURRENT_USER?.role === 'finance' && !['contracts','payments','invoices','dailyFinancialReports','stockReceipts'].includes(key)) key = 'contracts';
+  if (CURRENT_USER?.role === 'finance' && !['contracts','payments','invoices','dailyFinancialReports','stockReceipts','stockRequests'].includes(key)) key = 'contracts';
   const request = ++viewRequest;
   CURRENT_VIEW = key;
   setActiveTab(key);
@@ -666,6 +674,7 @@ async function renderView(key) {
     else if (key === 'invoices') await viewInvoices(c);  
     else if (key === 'dailyFinancialReports') await viewDailyFinancialReports(c);
     else if (key === 'stockReceipts') await viewStockReceipts(c);
+    else if (key === 'stockRequests') await viewStockRequests(c);
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') await viewSawyers(c);
     else if (key === 'sumGirls') await viewSumGirls(c);
@@ -4852,7 +4861,7 @@ async function viewSupplies(c) {
   if(!mayIssueSupplies())return toast('You do not have access to supplies','error');
   const [ss,is]=await Promise.all([db.collection('supplies').orderBy('name').get(),db.collection('supplyIssues').orderBy('createdAt','desc').limit(50).get()]);
   const items=ss.docs.map(d=>({id:d.id,...d.data()})),issues=is.docs.map(d=>({id:d.id,...d.data()})),canManage=['admin','pharmacy'].includes(CURRENT_USER.role);
-  c.innerHTML=`<div class="flex justify-between items-center mb-4 flex-wrap gap-2"><div><h2 class="text-2xl font-bold">Clinic Supplies</h2><p class="text-sm text-gray-500">Issue / use deducts stock and records who issued it.</p></div>${canManage?'<button onclick="newSupplyModal()" class="btn btn-primary">+ Add Supply (zero stock)</button>':''}</div>
+  c.innerHTML=`<div class="flex justify-between items-center mb-4 flex-wrap gap-2"><div><h2 class="text-2xl font-bold">Clinic Supplies</h2><p class="text-sm text-gray-500">Issue / use deducts stock and records who issued it.</p></div>${canManage?'<button onclick="newSupplyModal()" class="btn btn-primary">+ Add Supply (zero stock)</button>':''}<button onclick="openStockRequestModal('supply')" class="btn btn-secondary">Request restock</button></div>
   <div class="card p-4 mb-4"><h3 class="font-semibold mb-2">Supply Stock (${items.length})</h3>${items.length?`<div class="overflow-x-auto"><table><thead><tr><th>Supply</th><th>Unit</th><th>In stock</th><th>Reorder at</th><th>Action</th></tr></thead><tbody>${items.map(x=>`<tr><td>${esc(x.name||'')}</td><td>${esc(x.unit||'unit')}</td><td>${Number(x.stock||0)}</td><td>${Number(x.reorder||0)}</td><td class="flex gap-3"><button onclick="issueSupplyModal('${x.id}')" class="text-blue-700 text-sm">Issue / use</button>${canManage?`<button onclick="receiveStockModal('supply','${x.id}')" class="text-teal-700 text-sm font-semibold">Receive</button><button onclick="editSupplyModal('${x.id}')" class="text-gray-600 text-sm">Manage</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:'<p class="text-gray-500">No supply items have been added yet.</p>'}</div>
   <div class="card p-4"><h3 class="font-semibold mb-2">Recent Supply Issues</h3>${issues.length?`<div class="overflow-x-auto"><table><thead><tr><th>Date</th><th>Supply</th><th>Qty</th><th>Patient</th><th>Purpose</th><th>Issued by</th></tr></thead><tbody>${issues.map(x=>`<tr><td>${fmtDate(x.createdAt)}</td><td>${esc(x.supplyName||'')}</td><td>${Number(x.quantity||0)} ${esc(x.unit||'')}</td><td>${esc(x.patientName||'—')}</td><td>${esc(x.purpose||'—')}</td><td>${esc(x.issuedByName||'—')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="text-gray-500">No supplies have been issued yet.</p>'}</div>`;
 }
@@ -4898,6 +4907,72 @@ async function saveStockReceipt(type,id){
   closeModal();toast('Receipt filed and stock added','success');renderView(type==='medication'?'pharmacy':'supplies')
  }catch(e){console.error('Stock receipt failed:',e);toast(e.message||'Could not save receipt or stock. Check access and connection.','error')}
 }
+
+const RESTOCK_REQUEST_ROLES=['admin','finance','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','orthopedics'];
+function canSubmitStockRequest(){return RESTOCK_REQUEST_ROLES.includes(CURRENT_USER?.role)&&CURRENT_USER?.role!=='finance'}
+function stockRequestStatusLabel(status){return ({pending:'Pending',approved:'Approved',ordered:'Ordered',received:'Received',declined:'Declined'})[status]||'Pending'}
+function stockRequestStatusClass(status){return status==='approved'?'bg-green-100 text-green-700':status==='ordered'?'bg-blue-100 text-blue-700':status==='received'?'bg-teal-100 text-teal-700':status==='declined'?'bg-red-100 text-red-700':'bg-amber-100 text-amber-700'}
+async function openStockRequestModal(type='medication',selectedId=''){
+ if(!canSubmitStockRequest())return toast('Your role cannot submit stock requests','error');
+ if(!['medication','supply'].includes(type))return;
+ const collection=type==='medication'?'drugs':'supplies',snap=await db.collection(collection).orderBy('name').get(),items=snap.docs.map(d=>({id:d.id,...d.data()}));
+ if(!items.length)return toast('Add the stock item to the catalog first.','error');
+ const options=items.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===selectedId?'selected':'')+'>'+esc(x.name||'Unnamed')+(type==='medication'&&x.strength?' · '+esc(x.strength):'')+' · in stock: '+(type==='medication'?computeStock(x):Number(x.stock||0))+'</option>').join('');
+ openModal(`<h3 class="text-xl font-bold mb-1">Request ${type==='medication'?'Medication':'Supply'} Restock</h3><p class="text-sm text-gray-600 mb-3">This request will appear in the Admin and Finance Restock Requests inbox. It will not change stock.</p>
+ <div class="grid grid-cols-2 gap-3"><label class="label col-span-2">Item *<select id="stock_request_item" class="input">${options}</select></label>
+ <label class="label">Quantity requested *<input id="stock_request_qty" class="input" type="number" min="1" step="1" value="1"></label>
+ <label class="label">Estimated unit price (KES) *<input id="stock_request_cost" class="input" type="number" min="0" step="0.01" value="0"></label>
+ <label class="label">Priority<select id="stock_request_priority" class="input"><option value="normal">Normal</option><option value="urgent">Urgent</option></select></label>
+ <label class="label">Supplier / quote (optional)<input id="stock_request_supplier" class="input" maxlength="150" placeholder="Supplier name"></label>
+ <label class="label col-span-2">Reason / notes<input id="stock_request_notes" class="input" maxlength="500" placeholder="Reason for request, quote details, or special requirements"></label></div>
+ <p id="stock_request_total" class="text-sm font-semibold text-teal-800 mt-3">Estimated total: KES 0</p>
+ <div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveStockRequest('${type}')" class="btn btn-primary">Send request</button></div>`,'max-w-2xl');
+ const qty=document.getElementById('stock_request_qty'),cost=document.getElementById('stock_request_cost'),total=document.getElementById('stock_request_total');
+ const updateTotal=()=>{const sum=(Number(qty.value)||0)*(Number(cost.value)||0);total.textContent='Estimated total: KES '+sum.toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})};
+ qty.addEventListener('input',updateTotal);cost.addEventListener('input',updateTotal);updateTotal();
+}
+async function saveStockRequest(type){
+ if(!canSubmitStockRequest())return toast('Your role cannot submit stock requests','error');
+ const itemId=document.getElementById('stock_request_item')?.value||'',qty=Number(document.getElementById('stock_request_qty')?.value),unitCost=Number(document.getElementById('stock_request_cost')?.value),priority=document.getElementById('stock_request_priority')?.value||'normal',supplier=document.getElementById('stock_request_supplier')?.value.trim()||'',notes=document.getElementById('stock_request_notes')?.value.trim()||'';
+ if(!['medication','supply'].includes(type)||!itemId||!Number.isInteger(qty)||qty<1||!Number.isFinite(unitCost)||unitCost<0||!['normal','urgent'].includes(priority))return toast('Enter an item, whole quantity, and valid estimated unit price.','error');
+ try{
+  const collection=type==='medication'?'drugs':'supplies',itemSnap=await db.collection(collection).doc(itemId).get();if(!itemSnap.exists)return toast('Stock item no longer exists.','error');
+  const item=itemSnap.data(),requester=CURRENT_USER.name||CURRENT_USER.fullName||CURRENT_USER.displayName||CURRENT_USER.email||'';
+  await db.collection('stockRequests').add({itemType:type,itemId,itemName:item.name||'',strength:item.strength||'',unit:item.unit||'unit',currentStock:type==='medication'?computeStock(item):(Number(item.stock)||0),requestedQuantity:qty,estimatedUnitCost:unitCost,estimatedTotal:qty*unitCost,supplier,priority,notes,status:'pending',requestedBy:CURRENT_USER.uid,requestedByName:requester,requestedByRole:CURRENT_USER.role,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+  closeModal();toast('Restock request sent to Admin and Finance.','success');renderView('stockRequests');refreshRestockRequestBadge();
+ }catch(error){console.error('Restock request could not be saved:',error);toast(error.message||'Could not send the restock request. Check access and connection.','error')}
+}
+async function viewStockRequests(container){
+ const reviewers=['admin','finance'].includes(CURRENT_USER?.role);
+ if(!canSubmitStockRequest()&&!reviewers)return toast('You do not have access to restock requests','error');
+ const query=reviewers?db.collection('stockRequests').orderBy('createdAt','desc').limit(250):db.collection('stockRequests').where('requestedBy','==',CURRENT_USER.uid).limit(100);
+ const snap=await query.get(),rows=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>{const at=a.createdAt?.toDate?.()?.getTime?.()||0,bt=b.createdAt?.toDate?.()?.getTime?.()||0;return bt-at}),pending=rows.filter(x=>x.status==='pending'),expected=rows.filter(x=>x.status!=='declined').reduce((sum,x)=>sum+(Number(x.approvedTotal??x.estimatedTotal)||0),0);
+ container.innerHTML=`<div class="flex justify-between items-center gap-3 flex-wrap mb-4"><div><h2 class="text-2xl font-bold">Restock Requests</h2><p class="text-sm text-gray-500">${reviewers?'Review incoming medicine and supply requests, quantities, and estimated purchase prices.':'Submit a restock request and follow its status. Requests are sent to Admin and Finance.'}</p></div>${canSubmitStockRequest()?'<button onclick="openStockRequestModal()" class="btn btn-primary">+ New Restock Request</button>':''}</div>
+ <div class="grid grid-cols-2 gap-3 mb-4"><div class="card p-3"><span class="text-xs text-gray-500">${reviewers?'Pending requests':'Your requests'}</span><div class="text-2xl font-bold">${reviewers?pending.length:rows.length}</div></div><div class="card p-3"><span class="text-xs text-gray-500">Estimated purchase total</span><div class="text-xl font-bold">KES ${expected.toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})}</div></div></div>
+ <div class="card p-4"><h3 class="font-semibold mb-2">${reviewers?'Requests sent to Admin and Finance':'Your request history'}</h3>${rows.length?`<div class="overflow-x-auto"><table><thead><tr><th>Date</th><th>Item</th><th>Available</th><th>Requested</th><th>Requested by</th><th>Estimated price</th><th>Approved price</th><th>Status</th><th>Action</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${fmtDate(x.createdAt)}</td><td><span class="badge ${x.itemType==='medication'?'bg-blue-100 text-blue-700':'bg-green-100 text-green-700'}">${x.itemType==='medication'?'Medication':'Supply'}</span><div>${esc(x.itemName||'')}${x.strength?' · '+esc(x.strength):''}</div>${x.supplier?'<small>Supplier: '+esc(x.supplier)+'</small>':''}${x.notes?'<small class="block">'+esc(x.notes)+'</small>':''}</td><td>${Number(x.currentStock)||0} ${esc(x.unit||'')}</td><td>${Number(x.requestedQuantity)||0} ${esc(x.unit||'')}${x.priority==='urgent'?'<div class="text-red-600 text-xs font-semibold">URGENT</div>':''}</td><td>${esc(x.requestedByName||'—')}<br><small>${esc(x.requestedByRole||'')}</small></td><td>KES ${Number(x.estimatedUnitCost||0).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})} / unit<br><small>Total: KES ${Number(x.estimatedTotal||0).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})}</small></td><td>${x.approvedUnitCost!=null?'KES '+Number(x.approvedUnitCost).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})+' / unit'+(x.approvedTotal!=null?'<br><small>Total: KES '+Number(x.approvedTotal).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})+'</small>':''):'—'}</td><td><span class="badge ${stockRequestStatusClass(x.status)}">${stockRequestStatusLabel(x.status)}</span>${x.decisionNote?'<small class="block mt-1">'+esc(x.decisionNote)+'</small>':''}</td><td>${reviewers?'<button onclick="reviewStockRequest(\''+x.id+'\')" class="text-teal-700 text-sm font-semibold">Review</button>':'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="text-gray-500">No restock requests yet.</p>'}</div>`;
+ if(reviewers)refreshRestockRequestBadge();
+}
+async function reviewStockRequest(id){
+ if(!['admin','finance'].includes(CURRENT_USER?.role))return toast('Only Admin or Finance can review requests','error');
+ const ref=db.collection('stockRequests').doc(id),snap=await ref.get();if(!snap.exists)return toast('Restock request not found.','error');
+ const x=snap.data(),status=x.status||'pending';
+ openModal(`<h3 class="text-xl font-bold mb-3">Review Restock Request</h3><div class="card p-3 mb-3"><b>${esc(x.itemName||'')}</b>${x.strength?' · '+esc(x.strength):''}<div class="text-sm text-gray-600 mt-1">Requested: ${Number(x.requestedQuantity)||0} ${esc(x.unit||'')} · Estimated: KES ${Number(x.estimatedTotal||0).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})}</div><div class="text-xs text-gray-500 mt-1">Submitted by ${esc(x.requestedByName||'—')} (${esc(x.requestedByRole||'')})</div></div>
+ <div class="grid grid-cols-2 gap-3"><label class="label">Decision<select id="request_review_status" class="input">${['pending','approved','ordered','received','declined'].map(v=>'<option value="'+v+'" '+(status===v?'selected':'')+'>'+stockRequestStatusLabel(v)+'</option>').join('')}</select></label>
+ <label class="label">Approved quantity<input id="request_approved_qty" class="input" type="number" min="1" step="1" value="${Number(x.approvedQuantity||x.requestedQuantity)||1}"></label>
+ <label class="label">Approved unit price (KES)<input id="request_approved_cost" class="input" type="number" min="0" step="0.01" value="${Number(x.approvedUnitCost??x.estimatedUnitCost)||0}"></label>
+ <label class="label col-span-2">Admin / Finance note<input id="request_decision_note" class="input" maxlength="500" value="${esc(x.decisionNote||'')}" placeholder="Supplier quote, approval details, or reason declined"></label></div>
+ <p id="request_approved_total" class="text-sm font-semibold text-teal-800 mt-3"></p><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveStockRequestReview('${id}')" class="btn btn-primary">Save review</button></div>`,'max-w-xl');
+ const q=document.getElementById('request_approved_qty'),p=document.getElementById('request_approved_cost'),t=document.getElementById('request_approved_total'),calc=()=>{t.textContent='Approved total: KES '+((Number(q.value)||0)*(Number(p.value)||0)).toLocaleString('en-KE',{minimumFractionDigits:2,maximumFractionDigits:2})};q.addEventListener('input',calc);p.addEventListener('input',calc);calc();
+}
+async function saveStockRequestReview(id){
+ if(!['admin','finance'].includes(CURRENT_USER?.role))return toast('Only Admin or Finance can review requests','error');
+ const status=document.getElementById('request_review_status')?.value||'',qty=Number(document.getElementById('request_approved_qty')?.value),unitCost=Number(document.getElementById('request_approved_cost')?.value),note=document.getElementById('request_decision_note')?.value.trim()||'';
+ if(!['pending','approved','ordered','received','declined'].includes(status)||!Number.isInteger(qty)||qty<1||!Number.isFinite(unitCost)||unitCost<0)return toast('Enter a valid status, approved quantity, and price.','error');
+ const reviewer=CURRENT_USER.name||CURRENT_USER.fullName||CURRENT_USER.displayName||CURRENT_USER.email||'';
+ try{await db.collection('stockRequests').doc(id).update({status,approvedQuantity:qty,approvedUnitCost:unitCost,approvedTotal:qty*unitCost,decisionNote:note,reviewedBy:CURRENT_USER.uid,reviewedByName:reviewer,reviewedAt:firebase.firestore.FieldValue.serverTimestamp()});closeModal();toast('Restock request updated.','success');renderView('stockRequests');refreshRestockRequestBadge()}
+ catch(error){console.error('Restock request review failed:',error);toast(error.message||'Could not update restock request. Check access and connection.','error')}
+}
+
 async function viewStockReceipts(container){
  if(!['admin','finance','pharmacy'].includes(CURRENT_USER?.role))return toast('You do not have access to stock receipts','error');
  const snap=await db.collection('stockReceipts').orderBy('createdAt','desc').get(),rows=snap.docs.map(d=>({id:d.id,...d.data()})),total=rows.reduce((s,x)=>s+(Number(x.totalCost)||0),0),meds=rows.filter(x=>x.itemType==='medication').length;
@@ -4989,6 +5064,7 @@ const alerts = getExpiryAlerts(CACHE.drugs);
         <button onclick="pharmPrescribeModal()" class="btn btn-primary">+ New Prescription</button>
         <button onclick="manageRxTemplates()" class="btn btn-secondary">📋 Templates</button>
         <button onclick="manageDrugCatalog()" class="btn btn-secondary">⚙ Drug Catalog</button>
+        <button onclick="openStockRequestModal('medication')" class="btn btn-secondary">Request restock</button>
       </div>
     </div>
 
