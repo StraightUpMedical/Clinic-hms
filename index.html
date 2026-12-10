@@ -5625,12 +5625,22 @@ async function deletePayment(paymentId) {
   const todayPays = todaySnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const byMode = {};
   todayPays.forEach(p => { byMode[p.mode] = (byMode[p.mode]||0) + (p.amount||0); });
-  const total = todayPays.reduce((s,p) => s + (p.amount||0), 0);
+  const total = todayPays.reduce((sum,p) => sum + (p.amount||0), 0);
   const recent = recentSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const groupedPayments = new Map();
+  recent.forEach(payment => {
+    let day = typeof payment.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payment.date) ? payment.date : '';
+    if (!day) {
+      const stamp = payment.createdAt?.toDate ? payment.createdAt.toDate() : (payment.createdAt ? new Date(payment.createdAt) : null);
+      day = stamp && !Number.isNaN(stamp.getTime()) ? stamp.toISOString().slice(0,10) : 'undated';
+    }
+    if (!groupedPayments.has(day)) groupedPayments.set(day, []);
+    groupedPayments.get(day).push(payment);
+  });
 
   c.innerHTML = `
-    <div class="flex justify-between items-center mb-4">
-      <h2 class="text-2xl font-bold">Payments</h2>
+    <div class="flex justify-between items-center mb-4 flex-wrap gap-2">
+      <div><h2 class="text-2xl font-bold">Payments</h2><p class="text-sm text-gray-500">Daily totals and payment activity grouped by date.</p></div>
       <button onclick="payNewModal()" class="btn btn-primary">+ Record Payment</button>
     </div>
 
@@ -5638,53 +5648,41 @@ async function deletePayment(paymentId) {
       <div class="card p-3"><div class="text-xs text-gray-500">Today Total</div>
         <div class="text-2xl font-bold">KES ${total.toLocaleString()}</div></div>
       ${PAYMENT_MODES.slice(0,3).map(m => `<div class="card p-3">
-        <div class="text-xs text-gray-500">${m}</div>
+        <div class="text-xs text-gray-500">${esc(m)}</div>
         <div class="text-2xl font-bold">KES ${(byMode[m]||0).toLocaleString()}</div>
       </div>`).join('')}
     </div>
 
-    <div class="card p-4 mb-4">
-      <h3 class="font-semibold mb-2">Today's Payments (${todayPays.length})</h3>
-      ${todayPays.length ? `<table><thead><tr>
-        <th>Time</th><th>Patient</th><th>Mode</th><th>Ref</th><th>Amount</th><th></th>
-      </tr></thead><tbody>
-        ${todayPays.map(p => {
-          const pt = CACHE.patients.find(x => x.id === p.patientId);
-          return `<tr>
-            <td>${fmtDate(p.createdAt)}</td>
-            <td>${esc(pt ? patientName(pt) : p.patientName || p.patientId || '—')}</td>
-            <td>${esc(p.mode)}</td>
-            <td>${esc(p.mpesaCode||p.shaRef||p.receipt||'')}</td>
-            <td><b>KES ${(p.amount||0).toLocaleString()}</b></td>
-            <td class="whitespace-nowrap">
-  <button onclick="printReceipt('${p.id}')" class="text-blue-600 text-sm">Receipt</button>
-  ${CURRENT_USER.role === 'admin' ? `<button onclick="deletePayment('${p.id}')" class="text-red-600 text-sm ml-2">Delete</button>` : ''}
-</td>
-          </tr>`;
-        }).join('')}
-      </tbody></table>` : '<p class="text-gray-400">No payments today.</p>'}
-    </div>
-
     <div class="card p-4">
-      <h3 class="font-semibold mb-2">Recent Payments</h3>
-      <table><thead><tr><th>Date</th><th>Patient</th><th>Mode</th><th>Amount</th><th></th></tr></thead><tbody>
-        ${recent.map(p => {
-          const pt = CACHE.patients.find(x => x.id === p.patientId);
-          return `<tr>
-            <td>${fmtDate(p.createdAt)}</td>
-            <td>${esc(pt ? patientName(pt) : p.patientName || p.patientId || '—')}</td>
-            <td>${esc(p.mode)}</td>
-            <td>KES ${(p.amount||0).toLocaleString()}</td>
-            <td class="whitespace-nowrap">
-  <button onclick="printReceipt('${p.id}')" class="text-blue-600 text-sm">Receipt</button>
-  ${CURRENT_USER.role === 'admin' ? `<button onclick="deletePayment('${p.id}')" class="text-red-600 text-sm ml-2">Delete</button>` : ''}
-</td>
-          </tr>`;
-        }).join('')}
-      </tbody></table>
+      <div class="flex justify-between items-center gap-2 mb-3 flex-wrap">
+        <div><h3 class="font-semibold">Payments by date</h3><p class="text-xs text-gray-500">The latest 50 payments are grouped into daily sections.</p></div>
+        <span class="badge bg-blue-50 text-blue-700">${recent.length} payments · ${groupedPayments.size} dates</span>
+      </div>
+      ${groupedPayments.size ? `<div class="space-y-3">${[...groupedPayments.entries()].map(([day, payments]) => {
+        const dayTotal = payments.reduce((sum,p) => sum + (Number(p.amount)||0), 0);
+        const dateLabel = day === 'undated' ? 'Date not recorded' : new Date(`${day}T00:00:00`).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+        return `<details class="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden" ${day === today ? 'open' : ''}>
+          <summary class="flex flex-wrap items-center justify-between gap-2 cursor-pointer list-none px-4 py-3 bg-slate-50 hover:bg-teal-50">
+            <span class="font-semibold text-slate-800">${esc(dateLabel)}</span>
+            <span class="flex items-center gap-3 text-sm"><span class="text-slate-500">${payments.length} ${payments.length===1?'payment':'payments'}</span><b class="text-teal-800">KES ${dayTotal.toLocaleString()}</b></span>
+          </summary>
+          <div class="overflow-x-auto"><table><thead><tr><th>Time</th><th>Patient</th><th>Mode</th><th>Reference</th><th>Amount</th><th>Actions</th></tr></thead><tbody>
+            ${payments.map(p => {
+              const patient = CACHE.patients.find(x => x.id === p.patientId);
+              return `<tr>
+                <td>${fmtDate(p.createdAt)}</td>
+                <td>${esc(patient ? patientName(patient) : p.patientName || p.patientId || '—')}</td>
+                <td>${esc(p.mode||'—')}</td>
+                <td>${esc(p.mpesaCode||p.shaRef||p.receipt||'—')}</td>
+                <td><b>KES ${(Number(p.amount)||0).toLocaleString()}</b></td>
+                <td class="whitespace-nowrap"><button onclick="printReceipt('${p.id}')" class="text-blue-700 text-sm">Receipt</button>${CURRENT_USER.role === 'admin' ? `<button onclick="deletePayment('${p.id}')" class="text-red-600 text-sm ml-2">Delete</button>` : ''}</td>
+              </tr>`;
+            }).join('')}
+          </tbody></table></div>
+        </details>`;
+      }).join('')}</div>` : '<p class="text-gray-500 py-4">No payment records found.</p>'}
     </div>`;
 }
-
 function paySelectPatient(pid) { payNewModal(pid); }
 
 function payNewModal(pid) {
