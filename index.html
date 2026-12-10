@@ -1088,7 +1088,7 @@ async function viewContracts(container) {
         </div>
         <p class="text-xs text-gray-600">Charges subtract from available funds automatically. Any amount below zero appears as debt owed.</p>
         ${entries.length ? `<div class="overflow-x-auto"><table><thead><tr><th>Date</th><th>Entry</th><th>Amount (KES)</th><th>By</th></tr></thead><tbody>
-          ${entries.slice(0,100).map(item => `<tr><td>${esc(fmtDate(item.createdAt))}</td><td>${item.kind === 'charge' ? 'Charge' : 'Funds added'} · ${esc(item.note)}</td><td class="${item.kind === 'charge' ? 'text-red-700' : 'text-teal-800'}">${item.kind === 'charge' ? '−' : '+'}${item.amount.toLocaleString()}</td><td>${esc(item.createdByName || '')}</td></tr>`).join('')}
+          ${entries.map(item => `<tr><td>${esc(fmtDate(item.createdAt))}</td><td>${item.kind === 'charge' ? 'Charge' : 'Funds added'} · ${esc(item.note)}</td><td class="${item.kind === 'charge' ? 'text-red-700' : 'text-teal-800'}">${item.kind === 'charge' ? '−' : '+'}${item.amount.toLocaleString()}</td><td>${esc(item.createdByName || '')}</td></tr>`).join('')}
         </tbody></table></div>` : '<p class="text-sm text-gray-500">No account entries yet.</p>'}
         <form id="contractFundsForm" class="grid grid-cols-1 md:grid-cols-4 gap-2 border-t border-teal-200 pt-3">
           <label class="label">Entry type <select class="input" name="kind"><option value="funding">Add funds</option><option value="charge">Charge account</option></select></label>
@@ -5712,7 +5712,7 @@ async function deletePayment(paymentId) {
   const today = todayStr();
   const [todaySnap, recentSnap] = await Promise.all([
     db.collection('payments').where('date','==',today).get(),
-    db.collection('payments').orderBy('createdAt','desc').limit(50).get()
+    db.collection('payments').orderBy('createdAt','desc').get()
   ]);
   const todayPays = todaySnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const byMode = {};
@@ -5747,7 +5747,7 @@ async function deletePayment(paymentId) {
 
     <div class="card p-4">
       <div class="flex justify-between items-center gap-2 mb-3 flex-wrap">
-        <div><h3 class="font-semibold">Payments by date</h3><p class="text-xs text-gray-500">The latest 50 payments are grouped into daily sections.</p></div>
+        <div><h3 class="font-semibold">Payments by date</h3><p class="text-xs text-gray-500">All recorded payments are grouped into daily sections.</p></div>
         <span class="badge bg-blue-50 text-blue-700">${recent.length} payments · ${groupedPayments.size} dates</span>
       </div>
       ${groupedPayments.size ? `<div class="space-y-3">${[...groupedPayments.entries()].map(([day, payments]) => {
@@ -6583,7 +6583,7 @@ function reportJump(d) {
 let INV_STATUS_FILTER = 'all';
 
 async function viewInvoices(c) {
-  const snap = await db.collection('invoices').orderBy('createdAt','desc').limit(200).get();
+  const snap = await db.collection('invoices').orderBy('createdAt','desc').get();
   const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
   const filtered = INV_STATUS_FILTER === 'all'
