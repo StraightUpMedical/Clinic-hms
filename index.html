@@ -1544,19 +1544,15 @@ async function viewDashboard(c) {
 async function viewPatients(c) {
   await refreshPatients();
   c.innerHTML = `
-    <div class="flex justify-between items-center mb-4">
-      <h2 class="text-2xl font-bold">Patients</h2>
-      <div class="flex gap-2">
+    <div class="flex justify-between items-center mb-4 flex-wrap gap-3">
+      <div><h2 class="text-2xl font-bold">Patients</h2><p class="text-sm text-gray-500">Patient records grouped by registration date.</p></div>
+      <div class="flex gap-2 flex-wrap">
         <input id="patientSearch" placeholder="Search name / phone / number…" class="input" style="width:280px" oninput="filterPatients()">
         <button onclick="newPatientModal()" class="btn btn-primary">+ New Patient</button>
       </div>
     </div>
-    <div class="card overflow-x-auto">
-      <table>
-        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Address</th><th>Diagnosis</th><th>Registered</th><th>Actions</th></tr></thead>
-        <tbody id="patientRows"></tbody>
-      </table>
-    </div>`;
+    <div id="patientGroupingSummary" class="text-sm text-gray-500 mb-3"></div>
+    <div id="patientGroups" class="space-y-3"></div>`;
   renderPatientRows(CACHE.patients);
 }
 
@@ -1571,22 +1567,49 @@ function filterPatients() {
 }
 
 function renderPatientRows(list) {
-  const tb = document.getElementById('patientRows');
-  if (!list.length) { tb.innerHTML = '<tr><td colspan="7" class="text-center py-6 text-gray-400">No patients yet. Click "+ New Patient".</td></tr>'; return; }
-  tb.innerHTML = list.map(p => {
-   const age = p.age || (p.dob ? Math.floor((Date.now() - new Date(p.dob)) / 3.154e10) : '—'); 
-    return `<tr>
-      <td>${esc(p.number || '—')}</td>
-      <td><a href="#" onclick="openPatient('${p.id}');return false" class="text-blue-600 font-medium">${esc(patientName(p))}</a></td>
-      <td>${esc(p.gender || '—')} / ${age}</td>
-      <td>${esc(p.address || p.Address || p.phone || '—')}</td>
-      <td>${esc(p.diagnosis || p.bloodGroup || '—')}</td>
-      <td>${fmtDate(p.createdAt)}</td>
-      <td><button onclick="openPatient('${p.id}')" class="text-blue-600 text-sm">Open</button></td>
-    </tr>`;
+  const container = document.getElementById('patientGroups');
+  const summary = document.getElementById('patientGroupingSummary');
+  if (!container) return;
+  if (!list.length) {
+    if (summary) summary.textContent = '';
+    container.innerHTML = `<div class="card p-6 text-center text-gray-500">${CACHE.patients.length ? 'No matching patients.' : 'No patients yet. Click “+ New Patient” to register one.'}</div>`;
+    return;
+  }
+  const groups = new Map();
+  list.forEach(patient => {
+    const date = patient.createdAt?.toDate ? patient.createdAt.toDate() : new Date(patient.createdAt || '');
+    const validDate = !Number.isNaN(date.getTime());
+    const key = validDate ? `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}` : 'undated';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(patient);
+  });
+  if (summary) summary.textContent = `Showing ${list.length} patient${list.length===1?'':'s'} across ${groups.size} registration date${groups.size===1?'':'s'}.`;
+  const today = todayStr();
+  container.innerHTML = [...groups.entries()].map(([day, patients], index) => {
+    const label = day === 'undated' ? 'Registration date not recorded' : new Date(`${day}T00:00:00`).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+    return `<details class="card overflow-hidden" ${day === today || (index === 0 && !groups.has(today)) ? 'open' : ''}>
+      <summary class="flex items-center justify-between gap-3 cursor-pointer list-none px-4 py-3 bg-slate-50 hover:bg-teal-50">
+        <span class="font-semibold text-slate-800">${esc(label)}</span>
+        <span class="flex items-center gap-3"><span class="text-sm text-slate-500">${patients.length} patient${patients.length===1?'':'s'}</span><span class="badge bg-teal-50 text-teal-800">View records</span></span>
+      </summary>
+      <div class="overflow-x-auto"><table>
+        <thead><tr><th>No.</th><th>Name</th><th>Sex/Age</th><th>Address</th><th>Diagnosis</th><th>Registered</th><th>Actions</th></tr></thead>
+        <tbody>${patients.map(patient => {
+          const age = patient.age || (patient.dob ? Math.floor((Date.now() - new Date(patient.dob)) / 3.154e10) : '—');
+          return `<tr>
+            <td>${esc(patient.number || '—')}</td>
+            <td><a href="#" onclick="openPatient('${patient.id}');return false" class="text-blue-700 font-medium">${esc(patientName(patient))}</a></td>
+            <td>${esc(patient.gender || '—')} / ${esc(age)}</td>
+            <td>${esc(patient.address || patient.Address || patient.phone || '—')}</td>
+            <td>${esc(patient.diagnosis || patient.bloodGroup || '—')}</td>
+            <td>${fmtDate(patient.createdAt)}</td>
+            <td><button onclick="openPatient('${patient.id}')" class="text-blue-700 text-sm">Open</button></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>
+    </details>`;
   }).join('');
 }
-
 
 async function generatePatientNumber() {
   const year = new Date().getFullYear();
