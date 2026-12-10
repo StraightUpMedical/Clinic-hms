@@ -6536,7 +6536,7 @@ async function viewDailyFinancialReports(container) {
   container.innerHTML = `
     <header class="dashboard-heading">
       <h2>Daily Financial Reports</h2>
-      <p>Prepared at 5:00 p.m. Nairobi time for activity from 8:00 a.m. If no Finance or Admin session is active then, the report is created on their next sign-in.</p>
+      <p>Prepared at 5:00 p.m. Nairobi time for activity from 8:00 a.m. It runs while Finance or Admin is signed in; a same-day sign-in after 5:00 p.m. creates that day’s report.</p>
     </header>
     <div class="card p-4">
       ${reports.length ? `<div class="overflow-x-auto"><table><thead><tr>
