@@ -6438,10 +6438,11 @@ function nairobiDayAndWindow(now = new Date()) {
   const day = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit'
   }).format(now);
+  const end = new Date(day + 'T14:00:00.000Z');
   return {
     day,
-    start: new Date(day + 'T05:00:00.000Z'),
-    end: new Date(day + 'T14:00:00.000Z')
+    start: new Date(end.getTime() - 24 * 60 * 60 * 1000),
+    end
   };
 }
 
@@ -6536,7 +6537,7 @@ async function viewDailyFinancialReports(container) {
   container.innerHTML = `
     <header class="dashboard-heading">
       <h2>Daily Financial Reports</h2>
-      <p>Prepared at 5:00 p.m. Nairobi time for activity from 8:00 a.m. It runs while Finance or Admin is signed in; a same-day sign-in after 5:00 p.m. creates that day’s report.</p>
+      <p>Prepared at 5:00 p.m. Nairobi time. Each report includes activity from 5:00 p.m. the previous day through 5:00 p.m. on the report date, so after-hours activity rolls into the following day.</p>
     </header>
     <div class="card p-4">
       ${reports.length ? `<div class="overflow-x-auto"><table><thead><tr>
@@ -6544,7 +6545,7 @@ async function viewDailyFinancialReports(container) {
       </tr></thead><tbody>
         ${reports.map(r => `<tr>
           <td><b>${esc(r.date || r.id)}</b></td>
-          <td>8:00 a.m.–5:00 p.m.</td>
+          <td>5:00 p.m. previous day–5:00 p.m. report day</td>
           <td>${Number(r.paymentCount)||0}</td>
           <td>KES ${(Number(r.totalReceived)||0).toLocaleString()}</td>
           <td>${Number(r.invoiceCount)||0}</td>
@@ -6568,7 +6569,7 @@ async function openDailyFinancialReport(reportId) {
   c.innerHTML = `
     <div class="flex justify-between items-center gap-3 flex-wrap mb-4">
       <div><h2 class="text-2xl font-bold">Financial Report — ${esc(report.date || reportId)}</h2>
-      <p class="text-sm text-gray-600">8:00 a.m.–5:00 p.m. Nairobi time · Generated ${esc(fmtDate(report.generatedAt))}</p></div>
+      <p class="text-sm text-gray-600">5:00 p.m. previous day–5:00 p.m. report day, Nairobi time · Generated ${esc(fmtDate(report.generatedAt))}</p></div>
       <div class="flex gap-2"><button onclick="renderView('dailyFinancialReports')" class="btn btn-secondary">Back to reports</button>
       <button onclick="window.print()" class="btn btn-primary">Print report</button></div>
     </div>
