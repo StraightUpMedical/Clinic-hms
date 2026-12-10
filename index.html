@@ -412,6 +412,8 @@ let authRequest = 0;
 auth.onAuthStateChanged(async (user) => {
   const request = ++authRequest;
   if (!user) {
+    clearInterval(dailyReportTimer);
+    dailyReportTimer = null;
     CURRENT_USER = null;
     ++viewRequest;
     pinProgress();
@@ -438,6 +440,7 @@ auth.onAuthStateChanged(async (user) => {
   document.getElementById('appScreen').classList.remove('hidden');
   document.getElementById('currentUser').textContent = CURRENT_USER.name || CURRENT_USER.email;
   document.getElementById('currentRole').textContent = CURRENT_USER.role;
+  if (['admin','finance'].includes(CURRENT_USER.role)) startDailyFinancialReportSchedule();
 
   if (CURRENT_USER.role === 'pending') {
     document.getElementById('navTabs').replaceChildren();
@@ -6426,6 +6429,104 @@ async function viewInvoices(c) {
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No invoices match this filter.</p>'}
     </div>`;
+}
+
+let dailyReportTimer = null;
+let dailyReportRun = null;
+
+function nairobiDayAndWindow(now = new Date()) {
+  const day = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(now);
+  return {
+    day,
+    start: new Date(day + 'T05:00:00.000Z'),
+    end: new Date(day + 'T14:00:00.000Z')
+  };
+}
+
+function startDailyFinancialReportSchedule() {
+  clearInterval(dailyReportTimer);
+  const runIfDue = () => {
+    if (!['admin','finance'].includes(CURRENT_USER?.role)) return;
+    const {end} = nairobiDayAndWindow();
+    if (Date.now() >= end.getTime()) ensureDailyFinancialReport();
+  };
+  runIfDue();
+  dailyReportTimer = setInterval(runIfDue, 60 * 1000);
+}
+
+async function ensureDailyFinancialReport() {
+  if (dailyReportRun || !['admin','finance'].includes(CURRENT_USER?.role)) return dailyReportRun;
+  const {day, start, end} = nairobiDayAndWindow();
+  dailyReportRun = (async () => {
+    const reportRef = db.collection('dailyFinancialReports').doc(day);
+    const existing = await reportRef.get();
+    if (existing.exists) return;
+
+    const [paymentSnap, invoiceSnap, openInvoiceSnap] = await Promise.all([
+      db.collection('payments').where('createdAt','>=',firebase.firestore.Timestamp.fromDate(start))
+        .where('createdAt','<',firebase.firestore.Timestamp.fromDate(end)).get(),
+      db.collection('invoices').where('createdAt','>=',firebase.firestore.Timestamp.fromDate(start))
+        .where('createdAt','<',firebase.firestore.Timestamp.fromDate(end)).get(),
+      db.collection('invoices').get()
+    ]);
+    const payments = paymentSnap.docs.map(doc => {
+      const p = doc.data();
+      return {
+        patientName: p.patientName || p.patientId || '',
+        receipt: p.receipt || '',
+        mpesaCode: p.mpesaCode || '',
+        shaRef: p.shaRef || '',
+        mode: p.mode || '',
+        amount: Number(p.amount) || 0,
+        receivedByName: p.receivedByName || '',
+        createdAt: p.createdAt?.toDate ? p.createdAt.toDate().toISOString() : ''
+      };
+    });
+    const dayInvoices = invoiceSnap.docs.map(doc => {
+      const i = doc.data();
+      return {
+        number: i.number || '',
+        patientName: i.patientName || '',
+        status: i.status || 'draft',
+        total: Number(i.total) || 0,
+        paid: Number(i.paid) || 0
+      };
+    });
+    const byMode = {};
+    payments.forEach(p => { byMode[p.mode || 'Other'] = (byMode[p.mode || 'Other'] || 0) + p.amount; });
+    const totalReceived = payments.reduce((sum,p) => sum + p.amount, 0);
+    const issuedInvoices = dayInvoices.filter(i => ['issued','partial','paid','overdue'].includes(i.status));
+    const totalInvoiced = issuedInvoices.reduce((sum,i) => sum + i.total, 0);
+    const outstandingBalance = openInvoiceSnap.docs.reduce((sum,doc) => {
+      const i = doc.data();
+      return ['issued','partial','overdue'].includes(i.status)
+        ? sum + Math.max(0,(Number(i.total)||0)-(Number(i.paid)||0)) : sum;
+    }, 0);
+    const data = {
+      date: day,
+      windowStart: start.toISOString(),
+      windowEnd: end.toISOString(),
+      generatedAt: firebase.firestore.Timestamp.now(),
+      createdBy: CURRENT_USER.uid,
+      paymentCount: payments.length,
+      invoiceCount: issuedInvoices.length,
+      totalReceived,
+      totalInvoiced,
+      outstandingBalance,
+      byMode,
+      payments,
+      invoices: issuedInvoices
+    };
+    await db.runTransaction(async transaction => {
+      const current = await transaction.get(reportRef);
+      if (!current.exists) transaction.set(reportRef, data);
+    });
+  })().catch(error => {
+    console.error('Daily financial report could not be created:', error);
+  }).finally(() => { dailyReportRun = null; });
+  return dailyReportRun;
 }
 
 async function viewDailyFinancialReports(container) {
