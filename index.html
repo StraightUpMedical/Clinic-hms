@@ -448,6 +448,16 @@ auth.onAuthStateChanged(async (user) => {
     return;
   }
 
+  if (CURRENT_USER.role === 'finance') {
+    // Finance accounts use their own restricted view; do not load the clinic cache.
+    CACHE = { patients: [], drugs: [], labTests: [], radiologyTests: [] };
+    startupPatients = Promise.resolve({ docs: [] });
+    startupCache = Promise.resolve();
+    buildNav();
+    renderView('contracts');
+    return;
+  }
+
   CACHE = { patients: [], drugs: [], labTests: [], radiologyTests: [] };
   const sessionCache = CACHE;
   startupPatients = queryCachedPatients().then(result => {
@@ -477,7 +487,7 @@ const NAV_ITEMS = [
   { key: 'reports', label: 'Reports', roles: ['admin','doctor','cashier'] },
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'sumGirls', label: 'SUM Children Home Girls', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
-  { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
+  { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','finance'] },
   { key: 'mission',        label: 'Mission Employees & Students', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
 ];
@@ -488,7 +498,7 @@ function buildNav() {
   NAV_ITEMS.filter(i => i.roles.includes(CURRENT_USER.role)).forEach(item => {
     const btn = document.createElement('button');
     btn.className = 'px-4 py-3 text-sm whitespace-nowrap';
-    btn.textContent = item.label;
+    btn.textContent = item.key === 'contracts' && CURRENT_USER.role === 'finance' ? 'Finance' : item.label;
     btn.dataset.key = item.key;
     btn.onclick = () => renderView(item.key);
     nav.appendChild(btn);
@@ -556,6 +566,7 @@ function patientName(p) { return `${p.firstName || ''} ${p.lastName || ''}`.trim
 
 // ---------- VIEW ROUTER ----------
 async function renderView(key) {
+  if (CURRENT_USER?.role === 'finance' && key !== 'contracts') key = 'contracts';
   const request = ++viewRequest;
   CURRENT_VIEW = key;
   setActiveTab(key);
@@ -846,10 +857,10 @@ async function viewContracts(container) {
   if (!uid || !NAV_ITEMS.find(item => item.key === 'contracts').roles.includes(role)) return;
   const contracts = db.collection('contracts');
   const mayRegister = ['admin','reception','doctor'].includes(role);
-  const mayManageFunds = ['admin','cashier'].includes(role);
+  const mayManageFunds = ['admin','cashier','finance'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
-    <div><h2 class="text-xl font-bold">Contract Patients</h2>
-      <p class="text-sm text-gray-600">Contract registrations and clinic records are kept separately from general patients.</p></div>
+    <div><h2 class="text-xl font-bold">${role === 'finance' ? 'Contract Finance' : 'Contract Patients'}</h2>
+      <p class="text-sm text-gray-600">${role === 'finance' ? 'Company accounts, available funds, charges, and balances.' : 'Contract registrations and clinic records are kept separately from general patients.'}</p></div>
     <p role="status" id="contractsStatus" class="text-sm">Loading contract patients…</p>
     <div id="contractCompanyTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="Contract companies"></div>
     <label class="label">Contract patient <select class="input" id="contractPatient"><option value="">Choose a patient</option></select></label>
@@ -933,7 +944,7 @@ async function viewContracts(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
-    appendProgramReportButton(details,'contracts',id,CONTRACT_SECTIONS,'Contract Patient');
+    if (role !== 'finance') appendProgramReportButton(details,'contracts',id,CONTRACT_SECTIONS,'Contract Patient');
     const patientDoc = await contracts.doc(id).get({source:'server'});
     if (!active() || selectionVersion !== version || !patientDoc.exists) return;
     const patient = patientDoc.data();
@@ -6815,7 +6826,7 @@ async function viewAdmin(c) {
           <td>${esc(u.role||'pending')}</td>
           <td>
             <select onchange="changeRole('${u.id}', this.value)" class="input" style="width:auto">
-              ${['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','ortho','pending']
+              ${['admin','doctor','nurse','lab','radiology','radio','pharmacy','reception','cashier','finance','ortho','pending']
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
