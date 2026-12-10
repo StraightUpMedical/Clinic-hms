@@ -304,6 +304,38 @@ const db = firebase.firestore();
 
  // ---------- PIN LOGIN ----------
 let PIN_INPUT = '';
+const STAFF_AUTH_API = 'https://clinic-hms-staff-auth.johnkimaninyoro.workers.dev';
+
+async function staffAuthRequest(path, data, requireAdmin = false) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (requireAdmin) {
+    if (!auth.currentUser) throw new Error('Sign in as admin again, then retry.');
+    headers.Authorization = 'Bearer ' + await auth.currentUser.getIdToken(true);
+  }
+  const response = await fetch(STAFF_AUTH_API + path, { method: 'POST', headers, body: JSON.stringify(data) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'Staff sign-in service is unavailable.');
+  return result;
+}
+
+async function staffWorkerLogin(pin) {
+  let deviceToken = localStorage.getItem('clinicStaffDeviceToken');
+  if (!deviceToken) {
+    const pairing = await staffAuthRequest('/pair', {});
+    localStorage.setItem('clinicStaffDeviceToken', pairing.deviceToken);
+    localStorage.setItem('clinicStaffPairCode', pairing.code);
+    throw new Error('This device needs admin approval. Pairing code: ' + pairing.code + '. Give this code to admin, then enter your PIN again.');
+  }
+  try {
+    const result = await staffAuthRequest('/login', { deviceToken, pin });
+    await auth.signInWithCustomToken(result.token);
+  } catch (error) {
+    const code = error.message.includes('unavailable') || error.message.includes('limit')
+      ? ' This device may still need admin approval. Pairing code: ' + (localStorage.getItem('clinicStaffPairCode') || 'request a new pairing code') + '.'
+      : '';
+    throw new Error(error.message + code);
+  }
+}
 
 function pinAppend(digit) {
   if (document.getElementById('pinSubmitButton').disabled || PIN_INPUT.length >= 4) return;
@@ -346,18 +378,16 @@ async function pinSubmit() {
 
   try {
     const doc = await db.collection('pinCodes').doc(pin).get();
-    if (!doc.exists) {
-      pinShowError('Invalid PIN');
+    if (doc.exists) {
+      const data = doc.data();
+      if (!data.email || !data.password) {
+        pinShowError('PIN not configured. Contact admin.');
+        return;
+      }
+      await auth.signInWithEmailAndPassword(data.email, data.password);
       return;
     }
-
-    const data = doc.data();
-    if (!data.email || !data.password) {
-      pinShowError('PIN not configured. Contact admin.');
-      return;
-    }
-
-    await auth.signInWithEmailAndPassword(data.email, data.password);
+    await staffWorkerLogin(pin);
   } catch (e) {
     console.error('PIN login error:', e);
     if (e.code === 'auth/user-not-found' || e.code === 'auth/wrong-password') {
@@ -365,7 +395,7 @@ async function pinSubmit() {
     } else if (e.code === 'permission-denied') {
       pinShowError('Access denied. Contact admin.');
     } else {
-      pinShowError('Login failed: ' + e.message);
+      pinShowError(e.message || 'Login failed. Contact admin.');
     }
   } finally {
     if (!auth.currentUser) pinProgress();
@@ -7096,7 +7126,7 @@ async function viewAdmin(c) {
                 .map(r => `<option ${u.role===r?'selected':''}>${r}</option>`).join('')}
             </select>
           </td>
-          <td>${u.email ? `<button onclick="openStaffPinReset('${encodeURIComponent(u.email).replace(/'/g, '%27')}','${encodeURIComponent(u.name||u.email).replace(/'/g, '%27')}')" class="btn btn-secondary text-sm">Reset PIN</button>` : '—'}</td>
+          <td>${u.email ? `<div class="flex flex-wrap gap-2"><button onclick="openStaffPinReset('${encodeURIComponent(u.email).replace(/'/g, '%27')}','${encodeURIComponent(u.name||u.email).replace(/'/g, '%27')}')" class="btn btn-secondary text-sm">Reset PIN</button><button onclick="approveStaffDevice('${u.id}','${encodeURIComponent(u.name||u.email).replace(/'/g, '%27')}')" class="btn btn-secondary text-sm">Approve device</button></div>` : '—'}</td>
         </tr>`).join('')}
       </tbody></table>
     </div>
@@ -7134,6 +7164,20 @@ function openStaffPinReset(encodedEmail, encodedName) {
     </div>`, 'max-w-md');
 }
 
+async function approveStaffDevice(uid, encodedName) {
+  if (CURRENT_USER?.role !== 'admin') return toast('Only admins can approve staff devices', 'error');
+  const name = decodeURIComponent(encodedName);
+  const code = (prompt('Enter the 16-character device pairing code for ' + name) || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{16}$/.test(code)) return;
+  try {
+    await staffAuthRequest('/admin/approve', { uid, code }, true);
+    toast('Device approved for this staff account.', 'success');
+  } catch (error) {
+    console.error('Staff device approval failed:', error);
+    toast(error.message || 'Could not approve this device.', 'error');
+  }
+}
+
 async function saveStaffPinReset(encodedEmail) {
   if (CURRENT_USER?.role !== 'admin') return toast('Only admins can reset staff PINs', 'error');
   const email = decodeURIComponent(encodedEmail);
@@ -7143,26 +7187,15 @@ async function saveStaffPinReset(encodedEmail) {
   if (pin !== confirmPin) return toast('The PINs do not match', 'error');
 
   try {
-    const pinCodes = db.collection('pinCodes');
-    const matches = await pinCodes.where('email', '==', email).get();
-    const source = matches.docs.find(d => typeof d.data().password === 'string' && d.data().password.length);
-    if (!source) return toast('No existing PIN login is configured for this account', 'error');
-
-    const newRef = pinCodes.doc(pin);
-    const target = await newRef.get();
-    if (target.exists && target.data().email !== email) {
-      return toast('That PIN is already assigned to another account. Choose a different PIN.', 'error');
-    }
-
-    const batch = db.batch();
-    batch.set(newRef, { email, password: source.data().password });
-    matches.docs.forEach(d => { if (d.id !== pin) batch.delete(d.ref); });
-    await batch.commit();
+    const matches = await db.collection('users').where('email', '==', email).get();
+    const staff = matches.docs.find(doc => /^[A-Za-z0-9_-]{1,128}$/.test(doc.id) && String(doc.data().role || '').toLowerCase() !== 'pending');
+    if (!staff) return toast('Could not find an active staff profile for this account', 'error');
+    await staffAuthRequest('/admin/staff', { uid: staff.id, pin }, true);
     closeModal();
-    toast('PIN reset. The staff member can sign in with the new PIN.', 'success');
+    toast('PIN set. The staff member can sign in after their device is approved.', 'success');
   } catch (error) {
     console.error('Staff PIN reset failed:', error);
-    toast('Could not reset PIN. Check your admin access and connection.', 'error');
+    toast(error.message || 'Could not set PIN. Check your admin access and connection.', 'error');
   }
 }
   // ============================================================
