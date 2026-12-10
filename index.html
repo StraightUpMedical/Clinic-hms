@@ -4825,6 +4825,7 @@ function getExpiryAlerts(drugs) {
 const PAYMENT_MODES = ['Cash', 'Mpesa', 'SHA', 'Insurance', 'Bank Transfer', 'Card'];
 
 async function viewPharmacy(c) {
+  const mayDispenseMedication = CURRENT_USER?.role === 'pharmacy';
   const [drugsSnap, rxSnap, tmplSnap] = await Promise.all([
     db.collection('drugs').orderBy('name').get(),
     db.collection('prescriptions').orderBy('createdAt','desc').limit(100).get(),
@@ -4899,7 +4900,7 @@ ${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yel
             <td>${fmtDate(r.createdAt)}</td>
             <td>${esc(p ? patientName(p) : '—')}</td>
             <td>${esc((r.items||[]).map(i=>`${i.name} x${i.qty}`).join(', '))}</td>
-            <td><button onclick="dispenseModal('${r.id}')" class="text-blue-600 text-sm">Dispense</button></td>
+            <td>${mayDispenseMedication ? `<button onclick="dispenseModal('${r.id}')" class="text-blue-600 text-sm">Dispense</button>` : '<span class="text-xs text-gray-500">Pharmacist only</span>'}</td>
           </tr>`;
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No pending prescriptions.</p>'}
@@ -5082,6 +5083,7 @@ async function savePrescription() {
   closeModal(); renderView('pharmacy');
 }
 async function dispenseModal(rxId) {
+  if (CURRENT_USER?.role !== 'pharmacy') return toast('Only pharmacy staff can dispense medication', 'error');
   const doc = await db.collection('prescriptions').doc(rxId).get();
   const r = doc.data();
   const p = CACHE.patients.find(x => x.id === r.patientId);
@@ -5117,6 +5119,7 @@ async function dispenseModal(rxId) {
   `, warnings.length ? 'max-w-3xl' : 'max-w-2xl');
 }
 async function confirmDispense(rxId) {
+  if (CURRENT_USER?.role !== 'pharmacy') return toast('Only pharmacy staff can dispense medication', 'error');
   const doc = await db.collection('prescriptions').doc(rxId).get();
   const r = doc.data();
   const batch = db.batch();
