@@ -488,6 +488,7 @@ const NAV_ITEMS = [
   { key: 'sawyers',       label: 'Sawyers',       roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'sumGirls', label: 'SUM Children Home Girls', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'contracts',     label: 'Contract Patients', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier','finance'] },
+  { key: 'dailyFinancialReports', label: 'Daily Financial Reports', roles: ['admin','finance'] },
   { key: 'mission',        label: 'Mission Employees & Students', roles: ['admin','doctor','nurse','lab','radiology','pharmacy','reception','cashier'] },
   { key: 'admin',         label: 'Admin',         roles: ['admin'] }
 ];
@@ -566,14 +567,14 @@ function patientName(p) { return `${p.firstName || ''} ${p.lastName || ''}`.trim
 
 // ---------- VIEW ROUTER ----------
 async function renderView(key) {
-  if (CURRENT_USER?.role === 'finance' && !['contracts','payments','invoices'].includes(key)) key = 'contracts';
+  if (CURRENT_USER?.role === 'finance' && !['contracts','payments','invoices','dailyFinancialReports'].includes(key)) key = 'contracts';
   const request = ++viewRequest;
   CURRENT_VIEW = key;
   setActiveTab(key);
     const c = document.getElementById('mainContent');
   c.innerHTML = '<div class="text-center py-10 text-gray-500">Loading…</div>';
   try {
-    if (key !== 'dashboard' && key !== 'sawyers' && key !== 'contracts' && key !== 'mission') await startupCache;
+    if (key !== 'dashboard' && key !== 'sawyers' && key !== 'contracts' && key !== 'mission' && key !== 'dailyFinancialReports') await startupCache;
     if (request !== viewRequest) return;
     if (key === 'dashboard')    await viewDashboard(c);
     else if (key === 'patients')    await viewPatients(c);
@@ -588,6 +589,7 @@ async function renderView(key) {
     else if (key === 'orthopedics') await viewOrthopedics(c);
     else if (key === 'payments')    await viewPayments(c);
     else if (key === 'invoices') await viewInvoices(c);  
+    else if (key === 'dailyFinancialReports') await viewDailyFinancialReports(c);
     else if (key === 'reports') await viewReports(c);  
     else if (key === 'sawyers') await viewSawyers(c);
     else if (key === 'sumGirls') await viewSumGirls(c);
@@ -6423,6 +6425,70 @@ async function viewInvoices(c) {
           </tr>`;
         }).join('')}
       </tbody></table>` : '<p class="text-gray-400">No invoices match this filter.</p>'}
+    </div>`;
+}
+
+async function viewDailyFinancialReports(container) {
+  if (!['admin','finance'].includes(CURRENT_USER?.role)) return;
+  const snap = await db.collection('dailyFinancialReports').orderBy('date','desc').limit(90).get();
+  const reports = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+  container.innerHTML = `
+    <header class="dashboard-heading">
+      <h2>Daily Financial Reports</h2>
+      <p>Automatically prepared every day at 5:00 p.m. for activity from 8:00 a.m. to 5:00 p.m. Nairobi time.</p>
+    </header>
+    <div class="card p-4">
+      ${reports.length ? `<div class="overflow-x-auto"><table><thead><tr>
+        <th>Date</th><th>Window</th><th>Payments</th><th>Received</th><th>Invoices issued</th><th>Invoiced</th><th>Outstanding</th><th></th>
+      </tr></thead><tbody>
+        ${reports.map(r => `<tr>
+          <td><b>${esc(r.date || r.id)}</b></td>
+          <td>8:00 a.m.–5:00 p.m.</td>
+          <td>${Number(r.paymentCount)||0}</td>
+          <td>KES ${(Number(r.totalReceived)||0).toLocaleString()}</td>
+          <td>${Number(r.invoiceCount)||0}</td>
+          <td>KES ${(Number(r.totalInvoiced)||0).toLocaleString()}</td>
+          <td>KES ${(Number(r.outstandingBalance)||0).toLocaleString()}</td>
+          <td><button onclick="openDailyFinancialReport('${esc(r.id)}')" class="text-blue-700 font-semibold">Open</button></td>
+        </tr>`).join('')}
+      </tbody></table></div>` : '<p class="text-gray-500">No daily reports have been generated yet. The first report will appear after 5:00 p.m.</p>'}
+    </div>`;
+}
+
+async function openDailyFinancialReport(reportId) {
+  if (!['admin','finance'].includes(CURRENT_USER?.role)) return;
+  const doc = await db.collection('dailyFinancialReports').doc(reportId).get();
+  if (!doc.exists) return toast('Report not found', 'error');
+  const report = doc.data();
+  const money = value => 'KES ' + (Number(value)||0).toLocaleString();
+  const payments = Array.isArray(report.payments) ? report.payments : [];
+  const invoices = Array.isArray(report.invoices) ? report.invoices : [];
+  const c = document.getElementById('mainContent');
+  c.innerHTML = `
+    <div class="flex justify-between items-center gap-3 flex-wrap mb-4">
+      <div><h2 class="text-2xl font-bold">Financial Report — ${esc(report.date || reportId)}</h2>
+      <p class="text-sm text-gray-600">8:00 a.m.–5:00 p.m. Nairobi time · Generated ${esc(fmtDate(report.generatedAt))}</p></div>
+      <div class="flex gap-2"><button onclick="renderView('dailyFinancialReports')" class="btn btn-secondary">Back to reports</button>
+      <button onclick="window.print()" class="btn btn-primary">Print report</button></div>
+    </div>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="card p-3"><div class="text-xs text-gray-500">Payments received</div><div class="text-xl font-bold">${money(report.totalReceived)}</div></div>
+      <div class="card p-3"><div class="text-xs text-gray-500">Transactions</div><div class="text-xl font-bold">${Number(report.paymentCount)||0}</div></div>
+      <div class="card p-3"><div class="text-xs text-gray-500">Invoices issued</div><div class="text-xl font-bold">${money(report.totalInvoiced)}</div></div>
+      <div class="card p-3"><div class="text-xs text-gray-500">Outstanding balance at close</div><div class="text-xl font-bold">${money(report.outstandingBalance)}</div></div>
+    </div>
+    <div class="card p-4 mb-4"><h3 class="font-semibold mb-2">Payments by method</h3>
+      <div class="flex gap-4 flex-wrap">${Object.entries(report.byMode || {}).map(([mode,amount]) => `<span><b>${esc(mode)}:</b> ${money(amount)}</span>`).join('') || '<span class="text-gray-500">No payments recorded</span>'}</div>
+    </div>
+    <div class="card p-4 mb-4"><h3 class="font-semibold mb-2">Payments (${payments.length})</h3>
+      ${payments.length ? `<div class="overflow-x-auto"><table><thead><tr><th>Time</th><th>Patient</th><th>Receipt / reference</th><th>Method</th><th>Received by</th><th>Amount</th></tr></thead><tbody>
+      ${payments.map(p => `<tr><td>${esc(fmtDate(p.createdAt))}</td><td>${esc(p.patientName || p.patientId || '—')}</td><td>${esc(p.receipt || p.mpesaCode || p.shaRef || '—')}</td><td>${esc(p.mode || '—')}</td><td>${esc(p.receivedByName || '—')}</td><td><b>${money(p.amount)}</b></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="text-gray-500">No payments in this reporting window.</p>'}
+    </div>
+    <div class="card p-4"><h3 class="font-semibold mb-2">Invoices issued (${invoices.length})</h3>
+      ${invoices.length ? `<div class="overflow-x-auto"><table><thead><tr><th>Invoice</th><th>Patient</th><th>Status</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead><tbody>
+      ${invoices.map(i => `<tr><td>${esc(i.number || '—')}</td><td>${esc(i.patientName || '—')}</td><td>${esc(i.status || '—')}</td><td>${money(i.total)}</td><td>${money(i.paid)}</td><td>${money(Math.max(0,(Number(i.total)||0)-(Number(i.paid)||0)))}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="text-gray-500">No invoices were issued in this reporting window.</p>'}
     </div>`;
 }
 
