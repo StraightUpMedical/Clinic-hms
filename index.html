@@ -863,7 +863,7 @@ async function viewContracts(container) {
       <p class="text-sm text-gray-600">${role === 'finance' ? 'Company accounts, available funds, charges, and balances.' : 'Contract registrations and clinic records are kept separately from general patients.'}</p></div>
     <p role="status" id="contractsStatus" class="text-sm">Loading contract patients…</p>
     <div id="contractCompanyTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="Contract companies"></div>
-    <label class="label">Contract patient <select class="input" id="contractPatient"><option value="">Choose a patient</option></select></label>
+    <label class="label">${role === 'finance' ? 'Financial account' : 'Contract patient'} <select class="input" id="contractPatient"><option value="">${role === 'finance' ? 'Choose an account' : 'Choose a patient'}</option></select></label>
     ${mayRegister ? `<details open class="border rounded p-3">
       <summary class="font-semibold cursor-pointer">Register a contract patient</summary>
       <form id="contractRegistration" class="mt-3 space-y-2">
@@ -951,7 +951,7 @@ async function viewContracts(container) {
     const heading = el(`<section class="card p-4 space-y-3">
       <div><h3 class="text-lg font-semibold">${esc(patient.firstName)} ${esc(patient.lastName)}</h3>
         <p class="text-sm text-gray-600">${esc(patient.contractName || 'Contract')} · Member / reference: ${esc(patient.memberRef || '—')} · Expires: ${esc(patient.contractExpiry || '—')}</p>
-        <p class="text-xs text-gray-500">This registration and its care records are separate from the general Patients list.</p></div>
+        <p class="text-xs text-gray-500">${role === 'finance' ? 'Account holder and contract details are shown to identify this financial ledger.' : 'This registration and its care records are separate from the general Patients list.'}</p></div>
       <div id="contractFunds"></div>
     </section>`);
     details.append(heading);
