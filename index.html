@@ -329,6 +329,7 @@ async function staffWorkerLogin(pin) {
   try {
     const result = await staffAuthRequest('/login', { deviceToken, pin });
     await auth.signInWithCustomToken(result.token);
+    localStorage.removeItem('clinicStaffPairCode');
   } catch (error) {
     const code = error.message.includes('unavailable') || error.message.includes('limit')
       ? ' This device may still need admin approval. Pairing code: ' + (localStorage.getItem('clinicStaffPairCode') || 'request a new pairing code') + '.'
@@ -7185,6 +7186,8 @@ async function saveStaffPinReset(encodedEmail) {
   const confirmPin = document.getElementById('staffPinConfirm')?.value || '';
   if (!/^\d{4}$/.test(pin)) return toast('Enter a 4-digit PIN', 'error');
   if (pin !== confirmPin) return toast('The PINs do not match', 'error');
+  const legacyPin = await db.collection('pinCodes').doc(pin).get();
+  if (legacyPin.exists) return toast('That PIN is already assigned to a PIN-login account. Choose another.', 'error');
 
   try {
     const matches = await db.collection('users').where('email', '==', email).get();
