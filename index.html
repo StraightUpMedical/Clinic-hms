@@ -5062,6 +5062,23 @@ async function confirmSupplyIssue(id) {
 // ============================================================
 const PAYMENT_MODES = ['Cash', 'Mpesa', 'SHA', 'Insurance', 'Bank Transfer', 'Card'];
 
+function pharmacyPatientAgeYears(patient) {
+  if (!patient) return null;
+  const storedAge = Number.parseInt(patient.age, 10);
+  if (Number.isFinite(storedAge) && storedAge >= 0) return storedAge;
+  if (!patient.dob) return null;
+  const dob = new Date(patient.dob);
+  if (Number.isNaN(dob.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - dob.getFullYear();
+  if (now.getMonth() < dob.getMonth() || (now.getMonth() === dob.getMonth() && now.getDate() < dob.getDate())) age--;
+  return age >= 0 ? age : null;
+}
+function isPediatricPharmacyRx(rx) {
+  const patient = CACHE.patients.find(p => p.id === rx.patientId);
+  const age = pharmacyPatientAgeYears(patient);
+  return age !== null && age < 18;
+}
 async function viewPharmacy(c) {
   const mayDispenseMedication = CURRENT_USER?.role === 'pharmacy';
   const [drugsSnap, rxSnap, tmplSnap] = await Promise.all([
@@ -5074,7 +5091,10 @@ async function viewPharmacy(c) {
   const rxs = rxSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const pending = rxs.filter(r => r.status === 'pending');
   const dispensed = rxs.filter(r => r.status === 'dispensed');
-  const recentDispensed = dispensed.slice(0,20);
+  const pediatricPending = pending.filter(isPediatricPharmacyRx);
+  const pediatricDispensed = dispensed.filter(isPediatricPharmacyRx).slice(0,20);
+  const otherPending = pending.filter(r => !isPediatricPharmacyRx(r));
+  const recentDispensed = dispensed.filter(r => !isPediatricPharmacyRx(r)).slice(0,20);
   const dispensedByIds = [...new Set(recentDispensed.map(r => r.dispensedBy).filter(Boolean))];
   const dispensedByNames = {};
   await Promise.all(dispensedByIds.map(async uid => {
@@ -5130,10 +5150,48 @@ ${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yel
       </div>` : '<p class="text-gray-400 text-sm">No templates yet. Create one from the prescription form or by clicking "📋 Templates".</p>'}
     </div>
 
+    <div class="card p-4 mb-4 border border-purple-200 bg-purple-50/30">
+      <div class="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <h3 class="font-semibold text-purple-900 mb-1">Pediatric Medication Section</h3>
+          <p class="text-sm text-gray-600">Prescriptions for patients under 18, identified from their recorded age or date of birth. Confirm the prescribed dose and formulation with the prescriber.</p>
+        </div>
+        <span class="rounded-full bg-purple-100 text-purple-800 px-3 py-1 text-sm font-medium">${pediatricPending.length} awaiting dispensing</span>
+      </div>
+      <h4 class="font-medium mt-4 mb-2">Pending Pediatric Prescriptions</h4>
+      ${pediatricPending.length ? `<table><thead><tr><th>Date</th><th>Patient / age</th><th>Medication and prescribed directions</th><th></th></tr></thead><tbody>
+        ${pediatricPending.map(r => {
+          const p = CACHE.patients.find(x => x.id === r.patientId);
+          const age = pharmacyPatientAgeYears(p);
+          return `<tr>
+            <td>${fmtDate(r.createdAt)}</td>
+            <td>${esc(p ? patientName(p) : '—')}<div class="text-xs text-gray-500">${age === null ? 'Age not recorded' : age + ' years'}</div></td>
+            <td>${esc((r.items||[]).map(i=>`${i.name} ×${i.qty}${i.sig ? ' — '+i.sig : ''}`).join('; '))}</td>
+            <td>${mayDispenseMedication ? `<button onclick="dispenseModal('${r.id}')" class="text-blue-600 text-sm">Review / dispense</button>` : '<span class="text-xs text-gray-500">Pharmacist only</span>'}</td>
+          </tr>`;
+        }).join('')}
+      </tbody></table>` : '<p class="text-gray-400 text-sm">No pending pediatric prescriptions.</p>'}
+      <details class="mt-3">
+        <summary class="cursor-pointer text-sm font-medium text-purple-800">Recently dispensed pediatric prescriptions (${pediatricDispensed.length})</summary>
+        ${pediatricDispensed.length ? `<div class="overflow-x-auto mt-2"><table><thead><tr><th>Date</th><th>Patient / age</th><th>Medication and directions</th><th>Dispensed by</th></tr></thead><tbody>
+          ${pediatricDispensed.map(r => {
+            const p = CACHE.patients.find(x => x.id === r.patientId);
+            const age = pharmacyPatientAgeYears(p);
+            return `<tr>
+              <td>${fmtDate(r.dispensedAt||r.createdAt)}</td>
+              <td>${esc(p ? patientName(p) : '—')}<div class="text-xs text-gray-500">${age === null ? 'Age not recorded' : age + ' years'}</div></td>
+              <td>${esc((r.items||[]).map(i=>`${i.name} ×${i.qty}${i.sig ? ' — '+i.sig : ''}`).join('; '))}</td>
+              <td>${esc(r.dispensedByName || dispensedByNames[r.dispensedBy] || '—')}</td>
+            </tr>`;
+          }).join('')}
+        </tbody></table></div>` : '<p class="text-gray-400 text-sm mt-2">No recent pediatric dispensing records in the loaded list.</p>'}
+      </details>
+    </div>
+
     <div class="card p-4 mb-4">
-      <h3 class="font-semibold mb-2">Pending Prescriptions (${pending.length})</h3>
-      ${pending.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Items</th><th></th></tr></thead><tbody>
-        ${pending.map(r => {
+      <h3 class="font-semibold mb-2">Other Pending Prescriptions (${otherPending.length})</h3>
+      ${otherPending.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Items</th><th></th></tr></thead><tbody>
+        ${otherPending.map(r => {
           const p = CACHE.patients.find(x => x.id === r.patientId);
           return `<tr>
             <td>${fmtDate(r.createdAt)}</td>
@@ -5142,11 +5200,11 @@ ${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yel
             <td>${mayDispenseMedication ? `<button onclick="dispenseModal('${r.id}')" class="text-blue-600 text-sm">Dispense</button>` : '<span class="text-xs text-gray-500">Pharmacist only</span>'}</td>
           </tr>`;
         }).join('')}
-      </tbody></table>` : '<p class="text-gray-400">No pending prescriptions.</p>'}
+      </tbody></table>` : '<p class="text-gray-400">No other pending prescriptions.</p>'}
     </div>
 
     <div class="card p-4">
-      <h3 class="font-semibold mb-2">Recently Dispensed</h3>
+      <h3 class="font-semibold mb-2">Recently Dispensed (other patients)</h3>
       ${recentDispensed.length ? `<table><thead><tr><th>Date</th><th>Patient</th><th>Items</th><th>Dispensed by</th></tr></thead><tbody>
         ${recentDispensed.map(r => {
           const p = CACHE.patients.find(x => x.id === r.patientId);
