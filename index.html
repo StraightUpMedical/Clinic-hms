@@ -5116,41 +5116,11 @@ const alerts = getExpiryAlerts(CACHE.drugs);
         <button onclick="manageRxTemplates()" class="btn btn-secondary">📋 Templates</button>
         <button onclick="manageDrugCatalog()" class="btn btn-secondary">⚙ Drug Catalog</button>
         <button onclick="openStockRequestModal('medication')" class="btn btn-secondary">Request restock</button>
+        <button onclick="document.getElementById('pharmacyPediatricSection')?.scrollIntoView({behavior:'smooth',block:'start'})" class="btn btn-secondary">👶 Pediatric prescriptions (${pediatricPending.length})</button>
       </div>
     </div>
 
-    ${lowStock.length ? `<div class="card p-3 mb-4 bg-red-50 border border-red-200">
-      <b class="text-red-700">⚠ Low stock:</b>
-      <span class="text-sm">${lowStock.map(d => `${esc(d.name)} (${d.stock||0})`).join(', ')}</span>
-    </div>` : ''}
-${alerts.expired.length ? `<div class="card p-3 mb-4 bg-red-50 border border-red-300">
-  <b class="text-red-700">🔴 Expired batches (${alerts.expired.length}):</b>
-  <div class="text-sm mt-1">${alerts.expired.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.batch.qty} units, expired ${a.batch.expiry})`).join('<br>')}</div>
-  <div class="text-xs text-red-600 mt-2">Remove these from stock immediately.</div>
-</div>` : ''}
-
-${alerts.urgent.length ? `<div class="card p-3 mb-4 bg-orange-50 border border-orange-300">
-  <b class="text-orange-800">🟠 Expiring within 30 days (${alerts.urgent.length}):</b>
-  <div class="text-sm mt-1">${alerts.urgent.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.batch.qty} units, ${a.status.label})`).join('<br>')}</div>
-  <div class="text-xs text-orange-600 mt-2">Dispense these first (FIFO).</div>
-</div>` : ''}
-
-${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yellow-300">
-  <b class="text-yellow-800">🟡 Expiring within 90 days (${alerts.soon.length}):</b>
-  <div class="text-xs mt-1">${alerts.soon.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.status.label})`).join(' · ')}</div>
-</div>` : ''}
-    <div class="card p-4 mb-4">
-      <h3 class="font-semibold mb-2">Prescription Templates (${CACHE.rxTemplates.length})</h3>
-      ${CACHE.rxTemplates.length ? `<div class="flex flex-wrap gap-2">
-        ${CACHE.rxTemplates.map(t => `
-          <button onclick="pharmPrescribeModal(null, '${t.id}')" class="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded text-sm">
-            📋 ${esc(t.name)}
-          </button>
-        `).join('')}
-      </div>` : '<p class="text-gray-400 text-sm">No templates yet. Create one from the prescription form or by clicking "📋 Templates".</p>'}
-    </div>
-
-    <div class="card p-4 mb-4 border border-purple-200 bg-purple-50/30">
+    <div id="pharmacyPediatricSection" class="card p-4 mb-4 border border-purple-200 bg-purple-50/30">
       <div class="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h3 class="font-semibold text-purple-900 mb-1">Pediatric Medication Section</h3>
@@ -5186,6 +5156,38 @@ ${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yel
           }).join('')}
         </tbody></table></div>` : '<p class="text-gray-400 text-sm mt-2">No recent pediatric dispensing records in the loaded list.</p>'}
       </details>
+    </div>
+
+
+    ${lowStock.length ? `<div class="card p-3 mb-4 bg-red-50 border border-red-200">
+      <b class="text-red-700">⚠ Low stock:</b>
+      <span class="text-sm">${lowStock.map(d => `${esc(d.name)} (${d.stock||0})`).join(', ')}</span>
+    </div>` : ''}
+${alerts.expired.length ? `<div class="card p-3 mb-4 bg-red-50 border border-red-300">
+  <b class="text-red-700">🔴 Expired batches (${alerts.expired.length}):</b>
+  <div class="text-sm mt-1">${alerts.expired.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.batch.qty} units, expired ${a.batch.expiry})`).join('<br>')}</div>
+  <div class="text-xs text-red-600 mt-2">Remove these from stock immediately.</div>
+</div>` : ''}
+
+${alerts.urgent.length ? `<div class="card p-3 mb-4 bg-orange-50 border border-orange-300">
+  <b class="text-orange-800">🟠 Expiring within 30 days (${alerts.urgent.length}):</b>
+  <div class="text-sm mt-1">${alerts.urgent.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.batch.qty} units, ${a.status.label})`).join('<br>')}</div>
+  <div class="text-xs text-orange-600 mt-2">Dispense these first (FIFO).</div>
+</div>` : ''}
+
+${alerts.soon.length ? `<div class="card p-3 mb-4 bg-yellow-50 border border-yellow-300">
+  <b class="text-yellow-800">🟡 Expiring within 90 days (${alerts.soon.length}):</b>
+  <div class="text-xs mt-1">${alerts.soon.map(a => `${esc(a.drug.name)} — batch ${esc(a.batch.batch)} (${a.status.label})`).join(' · ')}</div>
+</div>` : ''}
+    <div class="card p-4 mb-4">
+      <h3 class="font-semibold mb-2">Prescription Templates (${CACHE.rxTemplates.length})</h3>
+      ${CACHE.rxTemplates.length ? `<div class="flex flex-wrap gap-2">
+        ${CACHE.rxTemplates.map(t => `
+          <button onclick="pharmPrescribeModal(null, '${t.id}')" class="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded text-sm">
+            📋 ${esc(t.name)}
+          </button>
+        `).join('')}
+      </div>` : '<p class="text-gray-400 text-sm">No templates yet. Create one from the prescription form or by clicking "📋 Templates".</p>'}
     </div>
 
     <div class="card p-4 mb-4">
