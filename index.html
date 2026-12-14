@@ -2068,20 +2068,64 @@ async function goPatientInvoices(pid) {
 }  
 async function openEvent(type, id) {
   const collMap = { Visit:'visits', Vitals:'vitals', Lab:'labOrders', Radiology:'radiologyOrders', Prescription:'prescriptions', Payment:'payments' };
-  const snap = await db.collection(collMap[type]).doc(id).get();
+  const collection = collMap[type];
+  if (!collection) return toast('Record type unavailable', 'error');
+  const snap = await db.collection(collection).doc(id).get();
   if (!snap.exists) return toast('Record not found', 'error');
   const d = snap.data();
-  const rows = Object.entries(d).filter(([k]) => !['patientId','createdAt'].includes(k))
-    .map(([k,v]) => `<tr><td class="font-medium">${esc(k)}</td><td>${esc(typeof v === 'object' && v?.toDate ? fmtDate(v) : JSON.stringify(v))}</td></tr>`).join('');
+  const patient = CACHE.patients.find(p => p.id === d.patientId);
+  const date = d.completedAt || d.date || d.createdAt;
+  const hiddenFields = new Set(['patientId','createdAt','updatedAt','completedAt','completedBy','orderedBy','visitId','createdBy','updatedBy','providerId','doctorId','recordedBy','authorId','id']);
+  const labelFor = key => key.replace(/([A-Z])/g, ' $1').replace(/^./, ch => ch.toUpperCase());
+  let body = '';
+  if (type === 'Lab') {
+    const tests = Array.isArray(d.tests) ? d.tests : [];
+    body = `
+      <div class="grid grid-cols-2 gap-2 mb-4 text-sm">
+        <div><span class="text-gray-500">Patient</span><div class="font-semibold">${esc(patient ? patientName(patient) : '—')}</div></div>
+        <div><span class="text-gray-500">Date</span><div class="font-semibold">${date ? fmtDate(date) : '—'}</div></div>
+      </div>
+      <div class="overflow-x-auto"><table>
+        <thead><tr><th>Test</th><th>Result</th><th>Unit</th><th>Reference</th><th>Flag</th></tr></thead>
+        <tbody>${tests.length ? tests.map(test => {
+          const flag = String(test.flag || '');
+          const flagClass = flag.toLowerCase() === 'normal' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700';
+          return `<tr>
+            <td>${esc(test.name || 'Lab test')}</td>
+            <td><b>${esc(test.result || '—')}</b></td>
+            <td>${esc(test.unit || '—')}</td>
+            <td>${esc(test.range || test.normalText || '—')}</td>
+            <td>${flag ? `<span class="badge ${flagClass}">${esc(flag)}</span>` : '—'}</td>
+          </tr>`;
+        }).join('') : '<tr><td colspan="5">No test details recorded.</td></tr>'}</tbody>
+      </table></div>
+      ${(d.labNotes || d.notes) ? `<div class="mt-4"><b>Notes</b><p class="whitespace-pre-wrap mt-1">${esc(d.labNotes || d.notes)}</p></div>` : ''}
+    `;
+  } else {
+    const rows = Object.entries(d).filter(([key,value]) => !hiddenFields.has(key) && value != null && value !== '')
+      .map(([key,value]) => {
+        let display;
+        if (value?.toDate) display = fmtDate(value);
+        else if (Array.isArray(value)) display = value.map(item => {
+          if (item == null) return '';
+          if (typeof item !== 'object') return String(item);
+          return [item.name, item.result, item.dose, item.quantity].filter(Boolean).join(' · ') || 'Details recorded';
+        }).filter(Boolean).join('; ');
+        else if (typeof value === 'object') display = Object.entries(value).map(([k,v]) => `${labelFor(k)}: ${v == null ? '' : String(v)}`).join(' · ');
+        else display = String(value);
+        return `<tr><td class="font-medium">${esc(labelFor(key))}</td><td>${esc(display || '—')}</td></tr>`;
+      }).join('');
+    body = `<table><tbody>${rows || '<tr><td>No details recorded.</td></tr>'}</tbody></table>`;
+  }
   openModal(`
-    <div class="flex justify-between mb-3">
-      <h3 class="text-xl font-bold">${type} — ${id.slice(0,8)}</h3>
+    <div class="flex justify-between items-start mb-4">
+      <div><h3 class="text-xl font-bold">${type === 'Lab' ? 'Lab Report' : esc(type)}</h3>
+      ${patient ? `<p class="text-sm text-gray-500">${esc(patientName(patient))}</p>` : ''}</div>
       <button onclick="closeModal()" class="btn btn-secondary">Close</button>
     </div>
-    <table><tbody>${rows}</tbody></table>
-  `);
+    ${body}
+  `, 'max-w-4xl');
 }
-
 // ============================================================
 // SHARED HELPERS
 // ============================================================
