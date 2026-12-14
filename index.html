@@ -5307,23 +5307,78 @@ function loadTemplateIntoForm(templateId) {
 function addRxItem(preset) {
   const wrap = document.getElementById('pp_items');
   const id = 'rx_' + Date.now() + Math.random().toString(36).slice(2,6);
-  const drugs = CACHE.drugs;
+  const drugs = CACHE.drugs || [];
   const preDrugId = preset?.drugId || '';
+  const preDrug = drugs.find(d => d.id === preDrugId);
+  const preDrugName = preDrug?.name || preset?.name || '';
   const preQty = preset?.qty || 1;
   const preSig = preset?.sig || '';
+  const preDisplay = preDrug ? (preDrug.name + (preDrug.strength ? ' · ' + preDrug.strength : '')) : preDrugName;
+  const prePrice = Number(preDrug?.price ?? preset?.price) || 0;
   wrap.appendChild(el(`<div class="grid grid-cols-12 gap-2 items-end" id="${id}">
-    <div class="col-span-6">
+    <div class="col-span-6 relative">
       <label class="label">Drug</label>
-      ${drugs.length ? `<select class="input rx-drug" onchange="refreshInteractionWarnings()">
-        <option value="">— Select drug —</option>
-        ${drugs.map(d => `<option value="${d.id}" data-name="${esc(d.name)}" data-price="${d.price||0}" data-stock="${d.stock||0}" ${preDrugId===d.id?'selected':''}>${esc(d.name)} ${d.strength?'· '+esc(d.strength):''}</option>`).join('')}
-      </select>` : '<input class="input rx-drug-name" placeholder="Type drug name" oninput="refreshInteractionWarnings()">'}
+      <input class="input rx-drug" autocomplete="off" placeholder="Start typing a drug name…" value="${esc(preDisplay)}"
+        data-drug-id="${esc(preDrug?.id || '')}" data-drug-name="${esc(preDrug?.name || '')}" data-price="${prePrice}" data-display-value="${esc(preDrug ? preDisplay : '')}"
+        oninput="searchRxDrug('${id}', this.value)" onfocus="searchRxDrug('${id}', this.value)" onkeydown="handleRxDrugKeydown(event, '${id}')">
+      <div id="${id}_suggestions" class="hidden absolute left-0 right-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg"></div>
     </div>
     <div class="col-span-2"><label class="label">Qty</label><input type="number" class="input rx-qty" value="${preQty}" min="1"></div>
     <div class="col-span-3"><label class="label">Dosage / Frequency</label><input class="input rx-sig" placeholder="e.g. 1 tab TID x 5d" value="${esc(preSig)}"></div>
     <div class="col-span-1"><button onclick="document.getElementById('${id}').remove();refreshInteractionWarnings()" class="btn btn-danger w-full">×</button></div>
   </div>`));
   refreshInteractionWarnings();
+}
+
+function searchRxDrug(rowId, query) {
+  const row = document.getElementById(rowId);
+  const input = row?.querySelector('.rx-drug');
+  const list = document.getElementById(rowId + '_suggestions');
+  if (!input || !list) return;
+  if (input.value !== input.dataset.displayValue) {
+    input.dataset.drugId = '';
+    input.dataset.drugName = '';
+    input.dataset.price = '0';
+    input.dataset.displayValue = '';
+  }
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) { list.innerHTML = ''; list.classList.add('hidden'); refreshInteractionWarnings(); return; }
+  const matches = (CACHE.drugs || []).filter(d =>
+    [d.name, d.strength, d.form].some(value => String(value || '').toLowerCase().includes(q))
+  ).slice(0, 8);
+  list.innerHTML = matches.length ? matches.map(d => `
+    <button type="button" class="block w-full border-b border-gray-100 px-3 py-2 text-left hover:bg-teal-50"
+      onclick="selectRxDrug('${rowId}', '${d.id}')">
+      <span class="font-medium">${esc(d.name || '')}</span>
+      <span class="block text-xs text-gray-500">${esc([d.strength, d.form].filter(Boolean).join(' · ') || 'Medicine')} · ${computeStock(d)} in stock${d.pediatric === true ? ' · Pediatric' : ''}</span>
+    </button>`).join('') : '<div class="px-3 py-2 text-sm text-gray-500">No matching medicine in the catalogue.</div>';
+  list.classList.remove('hidden');
+  refreshInteractionWarnings();
+}
+function selectRxDrug(rowId, drugId) {
+  const row = document.getElementById(rowId);
+  const input = row?.querySelector('.rx-drug');
+  const list = document.getElementById(rowId + '_suggestions');
+  const drug = (CACHE.drugs || []).find(d => d.id === drugId);
+  if (!input || !drug) return;
+  input.value = drug.name + (drug.strength ? ' · ' + drug.strength : '');
+  input.dataset.drugId = drug.id;
+  input.dataset.drugName = drug.name || '';
+  input.dataset.price = String(Number(drug.price) || 0);
+  input.dataset.displayValue = input.value;
+  if (list) { list.innerHTML = ''; list.classList.add('hidden'); }
+  refreshInteractionWarnings();
+}
+function handleRxDrugKeydown(event, rowId) {
+  if (event.key !== 'Enter') return;
+  const first = document.getElementById(rowId + '_suggestions')?.querySelector('button');
+  if (first) { event.preventDefault(); first.click(); }
+}
+function currentRxDrugNames() {
+  return [...document.querySelectorAll('#pp_items > div')].map(r => {
+    const input = r.querySelector('.rx-drug');
+    return input ? (input.dataset.drugName || input.value || '').trim() || null : null;
+  }).filter(Boolean);
 }
 
 function currentRxDrugNames() {
@@ -5353,24 +5408,19 @@ async function savePrescription() {
   const patientId = inp.dataset.patientId;
   if (!patientId) return toast('Select patient', 'error');
   const rows = [...document.querySelectorAll('#pp_items > div')];
+  let missingCatalogSelection = false;
   const items = rows.map(r => {
-    const sel = r.querySelector('.rx-drug');
-    const nameInp = r.querySelector('.rx-drug-name');
+    const drugInput = r.querySelector('.rx-drug');
     const qty = parseInt(r.querySelector('.rx-qty').value) || 0;
     const sig = r.querySelector('.rx-sig').value.trim();
-    let name = '', price = 0, drugId = null;
-    if (sel) {
-      const opt = sel.options[sel.selectedIndex];
-      if (!opt || !opt.value) return null;
-      name = opt.dataset.name;
-      price = parseFloat(opt.dataset.price) || 0;
-      drugId = opt.value;
-    } else {
-      name = (nameInp?.value || '').trim();
-      if (!name) return null;
-    }
-    return { drugId, name, qty, sig, price, total: price * qty };
+    const typedName = (drugInput?.dataset.drugName || drugInput?.value || '').trim();
+    const drugId = drugInput?.dataset.drugId || null;
+    const price = Number(drugInput?.dataset.price) || 0;
+    if (!typedName) return null;
+    if ((CACHE.drugs || []).length && !drugId) { missingCatalogSelection = true; return null; }
+    return { drugId, name: typedName, qty, sig, price, total: price * qty };
   }).filter(Boolean);
+  if (missingCatalogSelection) return toast('Choose each medicine from the catalogue suggestions before saving.', 'error');
   if (!items.length) return toast('Add at least one drug', 'error');
 
   // Interaction check on save
