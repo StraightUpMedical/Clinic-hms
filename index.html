@@ -10,12 +10,16 @@
 <title>StraightUpMedical</title>
 <link rel="icon" type="image/png" href="logo.png">
 <link rel="icon" type="image/png" href="logo.png">  
-<script src="https://cdn.tailwindcss.com"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script async src="https://cdn.tailwindcss.com"></script>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; }
+  #loginScreen { display: flex; align-items: center; justify-content: center; min-height: 100vh; box-sizing: border-box; }
+  #loginScreen > .card { box-sizing: border-box; width: 100%; max-width: 410px; padding: 1.5rem; }
+  #loginScreen .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-bottom: .75rem; }
+  #loginScreen button { min-height: 44px; touch-action: manipulation; }
+  #loginScreen #pinDisplay { box-sizing: border-box; width: 100%; font-size: 20px; text-align: center; margin-bottom: .75rem; }
+  #loginScreen #pinSubmitButton { width: 100%; }
+  #loginScreen #loginError { padding: .5rem; color: #9b1c1c; background: #fee2e2; margin-bottom: .75rem; }
   .hidden { display: none !important; }
   .tab-active { border-bottom: 3px solid #2563eb; color: #2563eb; font-weight: 600; }
   .card { background:#fff; border-radius:8px; box-shadow:0 1px 3px rgba(0,0,0,.1); }
@@ -383,30 +387,137 @@
 
     <div id="loginError" class="hidden bg-red-100 text-red-700 p-2 rounded mb-3 text-sm text-center"></div>
 
-    <input id="pinDisplay" type="password" class="input mb-3 text-center text-2xl tracking-widest" readonly value="" placeholder="____">
+    <input id="pinDisplay" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Four digit PIN" class="input mb-3 text-center text-2xl tracking-widest" value="" placeholder="____">
 
     <div class="grid grid-cols-3 gap-2 mb-3">
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('1')">1</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('2')">2</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('3')">3</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('4')">4</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('5')">5</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('6')">6</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('7')">7</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('8')">8</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('9')">9</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinClear()">C</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinAppend('0')">0</button>
-      <button class="btn btn-secondary py-3 text-xl" onclick="pinDelete()">⌫</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('1')">1</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('2')">2</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('3')">3</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('4')">4</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('5')">5</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('6')">6</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('7')">7</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('8')">8</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('9')">9</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinClear()">C</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinAppend('0')">0</button>
+      <button type="button" class="btn btn-secondary py-3 text-xl" onclick="pinDelete()">⌫</button>
     </div>
 
-    <button id="pinSubmitButton" onclick="pinSubmit()" class="btn btn-primary w-full py-3">Enter</button>
+    <button type="button" id="pinSubmitButton" onclick="pinSubmit()" class="btn btn-primary w-full py-3">Enter</button>
     <p id="pinStatus" role="status" class="text-center text-sm text-gray-500 mt-2" hidden></p>
 
-    <p class="text-xs text-gray-400 text-center mt-4">Forgot PIN? Ask admin.</p>
+    <p class="text-xs text-gray-400 text-center mt-4">Type your 4-digit PIN or use the keypad. Forgot PIN? Ask admin.</p>
   </div>
 </div>
 
+<script>
+// PIN controls are available even while the clinic services are loading.
+let clinicPinBusy = false;
+let clinicAppLoading = null;
+let clinicAppStarted = false;
+function pinAppend(digit) {
+  const input = document.getElementById('pinDisplay');
+  if (clinicPinBusy || !/^[0-9]$/.test(digit) || input.value.length >= 4) return;
+  input.value += digit;
+}
+function pinDelete() {
+  const input = document.getElementById('pinDisplay');
+  if (!clinicPinBusy) input.value = input.value.slice(0, -1);
+}
+function pinClear() { document.getElementById('pinDisplay').value = ''; }
+function pinProgress(message = '') {
+  const button = document.getElementById('pinSubmitButton');
+  const status = document.getElementById('pinStatus');
+  button.disabled = Boolean(message);
+  status.textContent = message;
+  status.hidden = !message;
+}
+function pinShowError(message) {
+  const error = document.getElementById('loginError');
+  error.textContent = message || '';
+  error.classList.toggle('hidden', !message);
+}
+(function() {
+  const input = document.getElementById('pinDisplay');
+  input.addEventListener('input', function() {
+    input.value = input.value.replace(/[^0-9]/g, '').slice(0, 4);
+    pinShowError('');
+  });
+  document.addEventListener('keydown', function(event) {
+    const screen = document.getElementById('loginScreen');
+    if (!screen || screen.classList.contains('hidden') || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target === input) {
+      if (event.key === 'Enter') { event.preventDefault(); pinSubmit(); }
+      else if (event.key === 'Escape') { event.preventDefault(); pinClear(); }
+      return;
+    }
+    if (event.key.length === 1 && /^[0-9]$/.test(event.key)) { event.preventDefault(); pinAppend(event.key); }
+    else if (event.key === 'Backspace') { event.preventDefault(); pinDelete(); }
+    else if (event.key === 'Escape') { event.preventDefault(); pinClear(); }
+    else if (event.key === 'Enter' && (event.target === document.body || event.target === document.documentElement)) {
+      event.preventDefault(); pinSubmit();
+    }
+  });
+})();
+function loadClinicSdk(url, available) {
+  if (available()) return Promise.resolve();
+  return new Promise(function(resolve, reject) {
+    const script = document.createElement('script');
+    let finished = false;
+    const timer = setTimeout(function() { finish(new Error('Sign-in is taking too long. Check your connection and try again.')); }, 25000);
+    function finish(error) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      script.onload = script.onerror = null;
+      if (error) { script.remove(); reject(error); } else resolve();
+    }
+    script.src = url;
+    script.onload = function() { finish(available() ? null : new Error('Sign-in service could not start. Try again.')); };
+    script.onerror = function() { finish(new Error('Could not load sign-in. Check your connection and try again.')); };
+    document.head.appendChild(script);
+  });
+}
+function ensureClinicApp() {
+  if (window.clinicPinSignIn) return Promise.resolve();
+  if (clinicAppLoading) return clinicAppLoading;
+  clinicAppLoading = (async function() {
+    const base = 'https://www.gstatic.com/firebasejs/10.12.0/';
+    await loadClinicSdk(base + 'firebase-app-compat.js', function() { return !!window.firebase; });
+    await loadClinicSdk(base + 'firebase-auth-compat.js', function() { return !!window.firebase && typeof window.firebase.auth === 'function'; });
+    await loadClinicSdk(base + 'firebase-firestore-compat.js', function() { return !!window.firebase && typeof window.firebase.firestore === 'function'; });
+    if (clinicAppStarted) throw new Error('Sign-in could not start. Reload the page and try again.');
+    clinicAppStarted = true;
+    const script = document.createElement('script');
+    script.text = document.getElementById('clinicAppSource').textContent;
+    document.body.appendChild(script);
+    if (!window.clinicPinSignIn) throw new Error('Sign-in could not start. Reload the page and try again.');
+  })().catch(function(error) { clinicAppLoading = null; throw error; });
+  return clinicAppLoading;
+}
+async function pinSubmit() {
+  if (clinicPinBusy) return;
+  const pin = document.getElementById('pinDisplay').value.replace(/[^0-9]/g, '').slice(0, 4);
+  if (pin.length !== 4) { pinShowError('Enter a 4-digit PIN'); return; }
+  clinicPinBusy = true;
+  pinShowError('');
+  pinProgress(window.clinicPinSignIn ? 'Signing in…' : 'Loading sign-in…');
+  try {
+    await ensureClinicApp();
+    pinProgress('Signing in…');
+    await window.clinicPinSignIn(pin);
+    pinClear();
+  } catch (error) {
+    if (['auth/user-not-found','auth/wrong-password','auth/invalid-credential'].includes(error.code)) pinShowError('Invalid PIN');
+    else if (error.code === 'permission-denied') pinShowError('Access denied. Contact admin.');
+    else pinShowError(error.message || 'Could not sign in. Check your connection and try again.');
+  } finally {
+    clinicPinBusy = false;
+    pinProgress();
+  }
+}
+</script>
 <div id="appScreen" class="hidden">
   <div class="clinic-header bg-white border-b px-4 py-2 flex items-center justify-between">
     <div class="clinic-identity">
@@ -424,7 +535,7 @@
 
 <div id="modalRoot"></div>
 <div id="printHelper" style="display:none"></div>
-<script>
+<script type="text/plain" id="clinicAppSource">
 // ============================================================
 // FIREBASE CONFIG — PASTE YOURS HERE
 // ============================================================
@@ -479,91 +590,19 @@ async function staffWorkerLogin(pin) {
   }
 }
 
-function pinAppend(digit) {
-  if (document.getElementById('pinSubmitButton').disabled || PIN_INPUT.length >= 4) return;
-  PIN_INPUT += digit;
-  const el = document.getElementById('pinDisplay');
-  if (el) el.value = '●'.repeat(PIN_INPUT.length);
-}
-
-function pinDelete() {
-  PIN_INPUT = PIN_INPUT.slice(0, -1);
-  const el = document.getElementById('pinDisplay');
-  if (el) el.value = '●'.repeat(PIN_INPUT.length);
-}
-
-function pinClear() {
-  PIN_INPUT = '';
-  const el = document.getElementById('pinDisplay');
-  if (el) el.value = '';
-}
-
-function pinProgress(message = '') {
-  const button = document.getElementById('pinSubmitButton');
-  const status = document.getElementById('pinStatus');
-  button.disabled = Boolean(message);
-  status.textContent = message;
-  status.hidden = !message;
-}
-
-async function pinSubmit() {
-  if (document.getElementById('pinSubmitButton').disabled) return;
-  if (PIN_INPUT.length < 4) {
-    pinShowError('Enter a 4-digit PIN');
+async function performPinSignIn(pin) {
+  let doc;
+  try { doc = await db.collection('pinCodes').doc(pin).get(); }
+  catch (error) { if (error.code !== 'permission-denied') throw error; }
+  if (doc && doc.exists) {
+    const data = doc.data();
+    if (!data.email || !data.password) throw new Error('PIN not configured. Contact admin.');
+    await auth.signInWithEmailAndPassword(data.email, data.password);
     return;
   }
-
-  const pin = PIN_INPUT;
-  pinClear();
-  pinShowError('');
-  pinProgress('Signing in…');
-
-  try {
-    const doc = await db.collection('pinCodes').doc(pin).get();
-    if (doc.exists) {
-      const data = doc.data();
-      if (!data.email || !data.password) {
-        pinShowError('PIN not configured. Contact admin.');
-        return;
-      }
-      await auth.signInWithEmailAndPassword(data.email, data.password);
-      return;
-    }
-    await staffWorkerLogin(pin);
-  } catch (e) {
-    console.error('PIN login error:', e);
-    if (e.code === 'auth/user-not-found' || e.code === 'auth/wrong-password') {
-      pinShowError('Invalid PIN');
-    } else if (e.code === 'permission-denied') {
-      pinShowError('Access denied. Contact admin.');
-    } else {
-      pinShowError(e.message || 'Login failed. Contact admin.');
-    }
-  } finally {
-    if (!auth.currentUser) pinProgress();
-  }
+  await staffWorkerLogin(pin);
 }
 
-function pinShowError(msg) {
-  const el = document.getElementById('loginError');
-  if (!el) return;
-  if (!msg) {
-    el.classList.add('hidden');
-  } else {
-    el.textContent = msg;
-    el.classList.remove('hidden');
-  }
-}
-
-// Physical keyboard support on the PIN screen
-document.addEventListener('keydown', (e) => {
-  const loginScreen = document.getElementById('loginScreen');
-  if (!loginScreen || loginScreen.classList.contains('hidden')) return;
-  if (e.key >= '0' && e.key <= '9') pinAppend(e.key);
-  else if (e.key === 'Backspace') pinDelete();
-  else if (e.key === 'Enter') pinSubmit();
-  else if (e.key === 'Escape') pinClear();
-}); 
 // ---------- GLOBAL STATE ----------
 let CURRENT_USER = null;
 let CURRENT_VIEW = 'dashboard';
@@ -7556,6 +7595,9 @@ function _resetIdleTimer() {
 );
 // reset when user logs in (hook into existing onAuthStateChanged indirectly)
 setInterval(() => { if (CURRENT_USER) _resetIdleTimer(); }, 60000);
+
+window.clinicPinSignIn = performPinSignIn;
 </script>
+<script>ensureClinicApp().catch(function(error) { pinShowError(error.message); });</script>
 </body>
 </html>
