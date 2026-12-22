@@ -415,7 +415,6 @@
 // PIN controls are available even while the clinic services are loading.
 let clinicPinBusy = false;
 let clinicAppLoading = null;
-let clinicAppStarted = false;
 function pinAppend(digit) {
   const input = document.getElementById('pinDisplay');
   if (clinicPinBusy || !/^[0-9]$/.test(digit) || input.value.length >= 4) return;
@@ -460,40 +459,23 @@ function pinShowError(message) {
     }
   });
 })();
-function loadClinicSdk(url, available) {
-  if (available()) return Promise.resolve();
-  return new Promise(function(resolve, reject) {
-    const script = document.createElement('script');
-    let finished = false;
-    const timer = setTimeout(function() { finish(new Error('Sign-in is taking too long. Check your connection and try again.')); }, 25000);
-    function finish(error) {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      script.onload = script.onerror = null;
-      if (error) { script.remove(); reject(error); } else resolve();
-    }
-    script.src = url;
-    script.onload = function() { finish(available() ? null : new Error('Sign-in service could not start. Try again.')); };
-    script.onerror = function() { finish(new Error('Could not load sign-in. Check your connection and try again.')); };
-    document.head.appendChild(script);
-  });
-}
 function ensureClinicApp() {
-  if (window.clinicPinSignIn) return Promise.resolve();
+  if (typeof window.clinicPinSignIn === 'function') return Promise.resolve();
+  if (document.readyState !== 'loading') {
+    return Promise.reject(new Error('Sign-in could not start. Check your connection and reload the page.'));
+  }
   if (clinicAppLoading) return clinicAppLoading;
-  clinicAppLoading = (async function() {
-    const base = 'https://www.gstatic.com/firebasejs/10.12.0/';
-    await loadClinicSdk(base + 'firebase-app-compat.js', function() { return !!window.firebase; });
-    await loadClinicSdk(base + 'firebase-auth-compat.js', function() { return !!window.firebase && typeof window.firebase.auth === 'function'; });
-    await loadClinicSdk(base + 'firebase-firestore-compat.js', function() { return !!window.firebase && typeof window.firebase.firestore === 'function'; });
-    if (clinicAppStarted) throw new Error('Sign-in could not start. Reload the page and try again.');
-    clinicAppStarted = true;
-    const script = document.createElement('script');
-    script.text = document.getElementById('clinicAppSource').textContent;
-    document.body.appendChild(script);
-    if (!window.clinicPinSignIn) throw new Error('Sign-in could not start. Reload the page and try again.');
-  })().catch(function(error) { clinicAppLoading = null; throw error; });
+  clinicAppLoading = new Promise(function(resolve, reject) {
+    function ready() {
+      clearTimeout(timer);
+      if (typeof window.clinicPinSignIn === 'function') resolve();
+      else reject(new Error('Sign-in could not start. Check your connection and reload the page.'));
+    }
+    const timer = setTimeout(function() {
+      reject(new Error('Sign-in is taking too long. Check your connection and reload the page.'));
+    }, 30000);
+    document.addEventListener('DOMContentLoaded', ready, {once:true});
+  });
   return clinicAppLoading;
 }
 async function pinSubmit() {
@@ -535,7 +517,10 @@ async function pinSubmit() {
 
 <div id="modalRoot"></div>
 <div id="printHelper" style="display:none"></div>
-<script type="text/plain" id="clinicAppSource">
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script>
 // ============================================================
 // FIREBASE CONFIG — PASTE YOURS HERE
 // ============================================================
@@ -7598,6 +7583,10 @@ setInterval(() => { if (CURRENT_USER) _resetIdleTimer(); }, 60000);
 
 window.clinicPinSignIn = performPinSignIn;
 </script>
-<script>ensureClinicApp().catch(function(error) { pinShowError(error.message); });</script>
+<script>
+if (typeof window.clinicPinSignIn !== 'function') {
+  pinShowError('Sign-in could not start. Check your connection and reload the page.');
+}
+</script>
 </body>
 </html>
