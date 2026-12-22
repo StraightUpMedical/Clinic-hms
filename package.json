@@ -1,0 +1,14 @@
+{
+  "name": "clinic-hms-browser-build",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build-clinic.cjs"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.21",
+    "@babel/preset-env": "7.29.20",
+    "core-js-bundle": "3.52.0",
+    "postcss": "8.5.35",
+    "tailwindcss": "3.4.17"
+  }
+}
