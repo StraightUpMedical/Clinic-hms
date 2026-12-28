@@ -1430,7 +1430,7 @@ async function viewMission(container) {
     if (!id) return;
     const schoolPerson = missionPeople.find(item => item.id === id && item.schoolOnly);
     if (schoolPerson) {
-      if (!mayRegister) {
+      if (!['admin', 'doctor', 'nurse', 'lab', 'radiology', 'pharmacy'].includes(role)) {
         details.append(el('<p class="border rounded p-3 text-sm">This student is in the school register. A doctor or administrator must open the student once to link the clinic record before clinical entries can be saved.</p>'));
         return;
       }
