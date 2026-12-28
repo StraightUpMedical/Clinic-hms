@@ -1316,16 +1316,66 @@ async function viewMission(container) {
     status.textContent = visiblePeople.length ? '' : activeType === 'student' ? 'No mission students registered.' : activeType === 'employee' ? 'No mission employees registered.' : 'No mission employees or students registered.';
   }
   async function loadPatients(selected = '') {
-    const snapshot = await patients.orderBy('lastName').get({
-      source: 'server'
-    });
+    const snapshot = await patients.orderBy('lastName').get({ source: 'server' });
     if (!active()) return;
-    missionPeople = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
+    missionPeople = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    let directoryWarning = '';
+    if (['admin', 'doctor', 'nurse', 'lab', 'radiology', 'pharmacy'].includes(role)) {
+      try {
+        const token = await auth.currentUser.getIdToken();
+        const directory = [];
+        let pageToken = '';
+        do {
+          const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, '/students'), {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pageToken: pageToken })
+          });
+          const result = await response.json();
+          if (!response.ok || !result.ok) throw new Error('Directory unavailable');
+          directory.push(...result.students);
+          pageToken = result.nextPageToken || '';
+        } while (pageToken && active());
+        if (!active()) return;
+        const known = new Set(missionPeople.filter(p => p.personType === 'student').map(p => String(p.missionRef || '').trim().toUpperCase()));
+        directory.forEach(student => {
+          const ref = String(student.admNo || '').trim();
+          const key = ref.toUpperCase();
+          if (!ref || known.has(key)) return;
+          const parts = String(student.fullName || '').trim().split(/\s+/);
+          const firstName = [student.firstName || (parts.length > 1 ? parts.slice(0, -1).join(' ') : parts[0]), student.middleName || ''].filter(Boolean).join(' ').trim().slice(0, 100);
+          const lastName = String(student.lastName || (parts.length > 1 ? parts[parts.length - 1] : '') || '—').slice(0, 100);
+          if (!firstName) return;
+          missionPeople.push({ id: 'school:' + ref, personType: 'student', firstName: firstName, lastName: lastName,
+            dob: '', departmentOrClass: String(student.class || '').slice(0, 120), missionRef: ref, schoolOnly: true });
+          known.add(key);
+        });
+      } catch (_) {
+        directoryWarning = 'School student directory could not be loaded. Existing clinic records remain available. Please refresh or contact the administrator.';
+      }
+    }
+    if (!active()) return;
     renderTypeTabs();
     renderPatientOptions(selected);
+    if (directoryWarning) status.textContent = directoryWarning;
+  }
+  async function linkSchoolStudent(person) {
+    const bytes = new TextEncoder().encode(person.missionRef);
+    const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+    const hash = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+    const ref = patients.doc('school_' + hash);
+    await db.runTransaction(async transaction => {
+      const existing = await transaction.get(ref);
+      if (existing.exists) {
+        const data = existing.data();
+        if (data.personType !== 'student' || data.missionRef !== person.missionRef) throw new Error('Student link conflict');
+        return;
+      }
+      transaction.set(ref, { firstName: person.firstName, lastName: person.lastName, dob: '',
+        personType: 'student', departmentOrClass: person.departmentOrClass, missionRef: person.missionRef,
+        createdBy: uid, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+    });
+    return { ...person, id: ref.id, schoolOnly: false };
   }
   function canSendToSchool(person, sectionKey) {
     var _person$missionRef;
@@ -1374,10 +1424,30 @@ async function viewMission(container) {
     details.replaceChildren();
   };
   async function loadRecord() {
-    const id = picker.value;
+    let id = picker.value;
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
+    const schoolPerson = missionPeople.find(item => item.id === id && item.schoolOnly);
+    if (schoolPerson) {
+      if (!mayRegister) {
+        details.append(el('<p class="border rounded p-3 text-sm">This student is in the school register. A doctor or administrator must open the student once to link the clinic record before clinical entries can be saved.</p>'));
+        return;
+      }
+      status.textContent = 'Linking school student to clinic records…';
+      try {
+        const linked = await linkSchoolStudent(schoolPerson);
+        if (!active() || version !== selectionVersion || picker.value !== id) return;
+        const index = missionPeople.findIndex(item => item.id === id);
+        if (index >= 0) missionPeople[index] = linked;
+        picker.options[picker.selectedIndex].value = linked.id;
+        id = linked.id;
+        status.textContent = 'School student linked.';
+      } catch (_) {
+        status.textContent = 'Could not link this student. Check your clinic permissions and try again.';
+        return;
+      }
+    }
     appendProgramReportButton(details, 'missionPatients', id, MISSION_SECTIONS, 'Mission Employee or Student');
     const person = missionPeople.find(item => item.id === id);
     const sections = Object.entries(MISSION_SECTIONS).filter(([, section]) => section.read.includes(role));
