@@ -1467,7 +1467,9 @@ async function viewMission(container) {
         </label>
         <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
         <label class="label">Student admission number / employee number <input class="input" name="missionRef" maxlength="100"></label>
+        <p id="missionRegistrationHint" class="text-sm text-gray-600" role="status" hidden></p>
         <button type="submit" class="btn btn-primary">Register person</button>
+        <button type="button" id="missionRegisterNew" class="btn btn-secondary" style="display:none">Register a new person</button>
       </form>
     </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
     <div id="missionDetails" class="space-y-4"></div>
@@ -1483,6 +1485,23 @@ async function viewMission(container) {
   let missionPeople = [];
   let activeType = '*';
   const schoolSyncStates = new Map();
+
+  function fillRegistrationFromSelection() {
+    if (!registration) return;
+    const person = missionPeople.find(item => item.id === picker.value);
+    registration.reset();
+    ['firstName','lastName','dob','personType','departmentOrClass','missionRef'].forEach(name => {
+      const field = registration.elements[name];
+      if (person) field.value = person[name] || '';
+      field.disabled = Boolean(person);
+    });
+    if (!person && activeType !== '*') registration.elements.personType.value = activeType;
+    registration.querySelector('[type="submit"]').style.display = person ? 'none' : '';
+    registration.querySelector('#missionRegisterNew').style.display = person ? '' : 'none';
+    const hint = registration.querySelector('#missionRegistrationHint');
+    hint.hidden = !person;
+    hint.textContent = person ? 'Details for the selected person. Record care in the sections below.' : '';
+  }
 
   function renderTypeTabs() {
     typeTabs.querySelectorAll('[data-type]').forEach(button => {
@@ -1513,6 +1532,7 @@ async function viewMission(container) {
     missionPeople = snapshot.docs.map(doc => ({id:doc.id, ...doc.data()}));
     renderTypeTabs();
     renderPatientOptions(selected);
+    fillRegistrationFromSelection();
   }
 
   function canSendToSchool(person, sectionKey) {
@@ -1560,10 +1580,12 @@ async function viewMission(container) {
     activeType = button.dataset.type;
     renderTypeTabs();
     renderPatientOptions();
+    fillRegistrationFromSelection();
     details.replaceChildren();
   }
 
   async function loadRecord() {
+    fillRegistrationFromSelection();
     const id = picker.value;
     const version = ++selectionVersion;
     details.replaceChildren();
@@ -1640,11 +1662,16 @@ async function viewMission(container) {
   }
 
   picker.onchange = loadRecord;
+  if (registration) registration.querySelector('#missionRegisterNew').onclick = () => {
+    picker.value = '';
+    loadRecord();
+    registration.elements.firstName.focus();
+  };
   if (registration) registration.onsubmit = async event => {
     event.preventDefault();
     const button = registration.querySelector('button');
     const {firstName,lastName,dob,personType,departmentOrClass,missionRef} = Object.fromEntries(new FormData(registration));
-    if (!active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee','student'].includes(personType)) return;
+    if (picker.value || !active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee','student'].includes(personType)) return;
     if (personType === 'student' && !missionRef.trim()) {
       status.textContent = 'Enter the school admission number so visits can be matched to the school record.';
       return;
