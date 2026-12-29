@@ -417,6 +417,7 @@
         <circle cx="9" cy="15" r="1.5" fill="white"/><circle cx="23" cy="15" r="1.5" fill="white"/>
       </svg>
     </div>
+<div class="text-center p-2"><button type="button" class="btn btn-secondary text-sm" onclick="window.clinicCheckForUpdates && window.clinicCheckForUpdates()">Check for updates</button><p data-clinic-update-status role="status" class="text-xs text-gray-500 mt-1">Updates are checked automatically.</p></div>
   </div>
 </div>
 
@@ -526,6 +527,7 @@ async function pinSubmit() {
   }
 }</script>
 <div id="appScreen" class="hidden">
+<div class="text-center p-2"><button type="button" class="btn btn-secondary text-sm" onclick="window.clinicCheckForUpdates && window.clinicCheckForUpdates()">Check for updates</button><p data-clinic-update-status role="status" class="text-xs text-gray-500 mt-1">Updates are checked automatically.</p></div>
   <div class="clinic-header bg-white border-b px-4 py-2 flex items-center justify-between">
     <div class="clinic-identity">
       <img src="logo.png" alt="" width="44" height="44">
@@ -545,7 +547,7 @@ async function pinSubmit() {
 <script src="./assets/clinic-compat-20261223/firebase-app-compat.js"></script>
 <script src="./assets/clinic-compat-20261223/firebase-auth-compat.js"></script>
 <script src="./assets/clinic-compat-20261223/firebase-firestore-compat.js"></script>
-<script src="./assets/clinic-compat-20261223/clinic-app.js?v=c3a0a9c84f534199"></script>
+<script src="./assets/clinic-compat-20261223/clinic-app.js?v=0836f49572bd2232"></script>
 <script>
 if (typeof window.clinicPinSignIn !== 'function') {
   pinShowError('Sign-in could not start. Check your connection and reload the page.');
@@ -557,42 +559,74 @@ if (typeof window.clinicPinSignIn !== 'function') {
 <script>
 (function () {
   var app = document.querySelector('script[src*="clinic-app.js?v="]');
-  if (!app || !window.fetch) return;
-  var current = app.getAttribute('src');
-  var nextCheck = 0, busy = false, banner;
-  function check() {
-    if (document.hidden || busy || banner || Date.now() < nextCheck) return;
-    busy = true;
-    nextCheck = Date.now() + 30000;
-    fetch('./index.html?check=' + Date.now(), {cache:'no-store'})
-      .then(function (response) { return response.ok ? response.text() : ''; })
-      .then(function (html) {
-        var match = html.match(/<script src="([^"]*clinic-app[.]js[?]v=[a-zA-Z0-9_-]+)"/);
-        if (!match || match[1] === current) return;
-        banner = document.createElement('aside');
-        banner.id = 'clinicUpdate';
-        banner.setAttribute('role','status');
-        banner.style.cssText = 'position:fixed;bottom:16px;right:4%;width:92%;max-width:360px;padding:16px;background:white;color:#143047;border:1px solid #b8d7de;border-radius:14px;box-shadow:0 6px 32px #0003;z-index:2147483647';
-        banner.innerHTML = '<strong>Clinic update available</strong><p style="margin:6px 0 12px">Save your work before updating. The page will reload.</p><button class="btn btn-primary">Update now</button> <button class="btn btn-secondary">Remind me later</button>';
-        var buttons = banner.querySelectorAll('button');
-        buttons[0].onclick = function () {
-          var url = new URL(location.href);
-          url.searchParams.set('release', Date.now());
-          location.replace(url.href);
-        };
-        buttons[1].onclick = function () {
-          banner.remove();
-          banner = null;
-          nextCheck = Date.now() + 30 * 60000;
-        };
-        document.body.appendChild(banner);
-      }).then(function () { busy = false; }, function () { busy = false; });
+  if (!app) return;
+  var current = (app.getAttribute('src').match(/[?&]v=([^&]+)/) || [,''])[1];
+  var nextCheck = 0, snoozeUntil = 0, busy = false, banner;
+  function status(message) {
+    var labels = document.querySelectorAll('[data-clinic-update-status]');
+    for (var i = 0; i < labels.length; i++) labels[i].textContent = message;
   }
-  setInterval(check, 300000);
-  document.addEventListener('visibilitychange', check);
-  window.addEventListener('pageshow', check);
-  window.addEventListener('online', check);
-  check();
+  function showUpdate() {
+    status('Clinic update available. Save your work before updating.');
+    if (banner) return;
+    banner = document.createElement('aside');
+    banner.id = 'clinicUpdate';
+    banner.setAttribute('role','status');
+    banner.style.cssText = 'position:fixed;bottom:16px;right:4%;width:92%;max-width:360px;box-sizing:border-box;padding:16px;background:white;color:#143047;border:1px solid #b8d7de;border-radius:14px;box-shadow:0 6px 32px #0003;z-index:2147483647';
+    banner.innerHTML = '<strong>Clinic update available</strong><p style="margin:6px 0 12px">Save your work before updating. The page will reload.</p><button type="button" class="btn btn-primary">Update now</button> <button type="button" class="btn btn-secondary">Remind me later</button>';
+    var buttons = banner.querySelectorAll('button');
+    buttons[0].onclick = function () {
+      var url = new URL(location.href);
+      url.searchParams.set('release', Date.now());
+      location.replace(url.href);
+    };
+    buttons[1].onclick = function () {
+      banner.parentNode.removeChild(banner);
+      banner = null;
+      snoozeUntil = Date.now() + 30 * 60000;
+      status('Update postponed. Check for updates whenever you are ready.');
+    };
+    document.body.appendChild(banner);
+  }
+  function check(manual) {
+    var now = Date.now();
+    if (busy) { if (manual) status('Checking for updates...'); return; }
+    if (banner) { status('Clinic update available. Save your work before updating.'); return; }
+    if (!manual && (document.hidden || now < nextCheck || now < snoozeUntil)) return;
+    busy = true;
+    nextCheck = now + 30000;
+    if (manual) status('Checking for updates...');
+    var request = new XMLHttpRequest();
+    function failed() {
+      busy = false;
+      status('Could not check for updates. Check your connection and try again.');
+    }
+    request.onload = function () {
+      busy = false;
+      if (request.status !== 200) { failed(); return; }
+      var match = request.responseText.match(/<script\b[^>]*\bsrc=["'][^"']*clinic-app[.]js[?]v=([a-zA-Z0-9_-]+)/i);
+      if (!match) { failed(); return; }
+      if (match[1] !== current) showUpdate();
+      else status('You are up to date.');
+    };
+    request.onerror = failed;
+    request.ontimeout = failed;
+    request.onabort = failed;
+    try {
+      request.open('GET','./index.html?check=' + now,true);
+      request.timeout = 12000;
+      request.setRequestHeader('Cache-Control','no-cache');
+      request.send();
+    } catch (error) { failed(); }
+  }
+  window.clinicCheckForUpdates = function () { check(true); };
+  function automaticCheck() { check(false); }
+  setInterval(automaticCheck,60000);
+  document.addEventListener('visibilitychange',automaticCheck);
+  window.addEventListener('pageshow',automaticCheck);
+  window.addEventListener('focus',automaticCheck);
+  window.addEventListener('online',automaticCheck);
+  automaticCheck();
 })();
 </script>
 </body>
