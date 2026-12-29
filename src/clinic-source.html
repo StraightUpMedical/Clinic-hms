@@ -1975,6 +1975,45 @@ async function viewPatients(c) {
     <div id="patientGroupingSummary" class="text-sm text-gray-500 mb-3"></div>
     <div id="patientGroups" class="space-y-3"></div>`;
   renderPatientRows(CACHE.patients);
+  loadPatientDiagnoses(CACHE.patients, document.getElementById("patientGroups"));
+}
+
+
+async function loadPatientDiagnoses(list, container) {
+  const uid = CURRENT_USER?.uid;
+  const active = () => container?.isConnected && document.getElementById('patientGroups') === container && CURRENT_USER?.uid === uid;
+  const batches = [];
+  for (let i = 0; i < list.length; i += 10) batches.push(list.slice(i,i+10));
+  async function worker() {
+    while (batches.length && active()) {
+      const people = batches.shift(), latest = new Map();
+      try {
+        const snap = await db.collection('consultations').where('patientId','in',people.map(p => p.id)).get({source:'server'});
+        if (!active()) return;
+        for (const doc of snap.docs) {
+          const data = doc.data(), stamp = data.createdAt;
+          const time = stamp?.toMillis ? stamp.toMillis() : stamp?.seconds ? stamp.seconds * 1000 : new Date(stamp || data.date || 0).getTime();
+          const previous = latest.get(data.patientId);
+          if (!previous || (Number.isFinite(time) ? time : 0) > previous.time)
+            latest.set(data.patientId,{time:Number.isFinite(time) ? time : 0,diagnosis:String(data.diagnosis || '').trim()});
+        }
+        people.forEach(p => { p.consultationDiagnosis = latest.get(p.id)?.diagnosis || ''; p.diagnosisLoadFailed = false; });
+      } catch {
+        if (!active()) return;
+        people.forEach(p => { p.consultationDiagnosis = ''; p.diagnosisLoadFailed = true; });
+      }
+      if (!active()) return;
+      container.querySelectorAll('[data-patient-diagnosis]').forEach(cell => {
+        const person = people.find(p => p.id === cell.getAttribute('data-patient-diagnosis'));
+        if (person) {
+          cell.textContent = person.consultationDiagnosis || person.diagnosis || '-';
+          cell.title = person.diagnosisLoadFailed ? 'Consultation diagnosis could not be loaded. Showing registration diagnosis when available.' :
+            person.consultationDiagnosis ? 'Latest consultation diagnosis' : 'Registration diagnosis';
+        }
+      });
+    }
+  }
+  await Promise.all([worker(),worker(),worker()]);
 }
 
 function filterPatients() {
@@ -2022,7 +2061,7 @@ function renderPatientRows(list) {
             <td><a href="#" onclick="openPatient('${patient.id}');return false" class="text-blue-700 font-medium">${esc(patientName(patient))}</a></td>
             <td>${esc(patient.gender || '—')} / ${esc(age)}</td>
             <td>${esc(patient.address || patient.Address || patient.phone || '—')}</td>
-            <td>${esc(patient.diagnosis || patient.bloodGroup || '—')}</td>
+            <td data-patient-diagnosis="${esc(patient.id)}">${esc(patient.consultationDiagnosis || patient.diagnosis || '-')}</td>
             <td>${fmtDate(patient.createdAt)}</td>
             <td><button onclick="openPatient('${patient.id}')" class="text-blue-700 text-sm">Open</button></td>
           </tr>`;
@@ -3845,7 +3884,51 @@ async function saveRadOrder() {
   closeModal(); renderView('radiology');
 }
 
+
+function radiologyImageHtml(image) {
+  if (!image || typeof image.dataUrl !== 'string' || image.dataUrl.length > 700000 ||
+      !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(image.dataUrl)) return '';
+  return '<figure style="margin:16px 0;break-inside:avoid"><figcaption>Attached image - ' +
+    esc(image.name || 'Radiology image') + '</figcaption><img alt="Attached radiology image" src="' +
+    image.dataUrl + '" style="display:block;max-width:100%;max-height:700px;object-fit:contain;margin-top:8px"></figure>';
+}
+async function readRadiologyImage(file) {
+  if (!file || file.size > 500 * 1024 || !file.size) throw new Error('Choose a JPG or PNG image up to 500 KB.');
+  const dataUrl = await new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the image. Try selecting it again.'));
+    reader.readAsDataURL(file);
+  });
+  const raw = atob(dataUrl.split(',')[1] || '');
+  const type = raw.slice(0,8) === '\x89PNG\r\n\x1a\n' ? 'image/png' :
+    raw.charCodeAt(0) === 255 && raw.charCodeAt(1) === 216 && raw.charCodeAt(2) === 255 ? 'image/jpeg' : '';
+  if (!type) throw new Error('Choose a valid JPG or PNG image.');
+  const image = {name:String(file.name || 'Radiology image').slice(0,180),type,size:file.size,
+    dataUrl:'data:' + type + ';base64,' + dataUrl.split(',')[1]};
+  await new Promise((resolve,reject) => {
+    const photo = new Image();
+    photo.onload = () => photo.naturalWidth && photo.naturalHeight ? resolve() : reject(new Error('The image is empty.'));
+    photo.onerror = () => reject(new Error('This image could not be opened. Export it as JPG or PNG.'));
+    photo.src = image.dataUrl;
+  });
+  return image;
+}
+async function previewRadiologyImage(input) {
+  const preview = document.getElementById('rr_image_preview'), feedback = document.getElementById('rr_image_status');
+  if (!input.files.length) { preview.innerHTML = ''; feedback.textContent = ''; return; }
+  feedback.textContent = 'Opening image...';
+  try {
+    const file = input.files[0], image = await readRadiologyImage(file);
+    if (!input.isConnected || input.files[0] !== file) return;
+    preview.innerHTML = radiologyImageHtml(image);
+    feedback.textContent = 'Image ready. Save the report to attach it.';
+  } catch (error) {
+    if (input.isConnected) { preview.innerHTML = ''; feedback.textContent = error.message; }
+  }
+}
 async function radReportModal(orderId) {
+  if (!['admin','doctor','radiology','radio'].includes(CURRENT_USER?.role)) return toast('Radiology access required','error');
   const doc = await db.collection('radiologyOrders').doc(orderId).get();
   const o = doc.data();
   const p = CACHE.patients.find(x => x.id === o.patientId);
@@ -3859,26 +3942,44 @@ async function radReportModal(orderId) {
     ${o.indication ? `<div class="bg-yellow-50 border border-yellow-200 rounded p-3 mb-3 text-sm"><b>Clinical Indication:</b> ${esc(o.indication)}</div>` : ''}
     <div class="mb-3"><label class="label">Findings *</label><textarea id="rr_findings" class="input" rows="4">${esc(o.findings||'')}</textarea></div>
     <div class="mb-3"><label class="label">Impression / Conclusion</label><textarea id="rr_impression" class="input" rows="2">${esc(o.impression||'')}</textarea></div>
+
+    <div class="mb-3">
+      <label class="label" for="rr_image">Attach image (optional)</label>
+      <input id="rr_image" type="file" class="input" accept="image/jpeg,image/png,.jpg,.jpeg,.png" onchange="previewRadiologyImage(this)">
+      <p class="text-sm text-gray-600">One JPG or PNG, up to 500 KB. Original quality is preserved. DICOM files are not supported.</p>
+      ${o.radiologyImage ? radiologyImageHtml(o.radiologyImage) + '<label><input id="rr_image_remove" type="checkbox"> Remove the saved image</label>' : ''}
+      <div id="rr_image_preview"></div><p id="rr_image_status" role="status" class="text-sm"></p>
+    </div>
     <div class="flex justify-end gap-2">
       <button onclick="closeModal()" class="btn btn-secondary">Cancel</button>
-      <button onclick="saveRadReport('${orderId}')" class="btn btn-primary">Save & Mark Ready</button>
+      <button id="rr_save" onclick="saveRadReport('${orderId}')" class="btn btn-primary">Save & Mark Ready</button>
     </div>
   `);
 }
-async function saveRadReport(orderId) {
-  const findings = document.getElementById('rr_findings').value.trim();
-  if (!findings) return toast('Findings required', 'error');
-  await db.collection('radiologyOrders').doc(orderId).update({
-    findings,
-    impression: document.getElementById('rr_impression').value.trim(),
-    status: 'ready',
-    completedAt: firebase.firestore.FieldValue.serverTimestamp(),
-    completedBy: CURRENT_USER.uid
-  });
-  toast('Report saved', 'success');
-  closeModal(); renderView('radiology');
-}
 
+async function saveRadReport(orderId) {
+  if (!['admin','doctor','radiology','radio'].includes(CURRENT_USER?.role)) return toast('Radiology access required','error');
+  const uid = CURRENT_USER.uid, button = document.getElementById('rr_save');
+  if (!button || button.disabled) return;
+  const findings = document.getElementById('rr_findings').value.trim();
+  const impression = document.getElementById('rr_impression').value.trim();
+  if (!findings) return toast('Findings required', 'error');
+  const file = document.getElementById('rr_image').files[0];
+  const remove = document.getElementById('rr_image_remove')?.checked;
+  button.disabled = true;
+  try {
+    const update = {findings,impression,status:'ready',completedAt:firebase.firestore.FieldValue.serverTimestamp(),completedBy:uid};
+    if (file) update.radiologyImage = await readRadiologyImage(file);
+    else if (remove) update.radiologyImage = firebase.firestore.FieldValue.delete();
+    if (new TextEncoder().encode(JSON.stringify(update)).length > 850000) throw new Error('The report is too large. Shorten the text or choose a smaller image.');
+    if (!button.isConnected || CURRENT_USER?.uid !== uid) return;
+    await db.collection('radiologyOrders').doc(orderId).update(update);
+    toast('Report saved', 'success');
+    if (button.isConnected) { closeModal(); renderView('radiology'); }
+  } catch (error) {
+    if (button.isConnected) toast(error.message || 'Could not save the report. Check your connection and try again.','error');
+  } finally { button.disabled = false; }
+}
 async function radReportView(orderId) {
   const doc = await db.collection('radiologyOrders').doc(orderId).get();
   const o = doc.data();
@@ -3887,6 +3988,7 @@ async function radReportView(orderId) {
     <div class="flex justify-between mb-3">
       <h3 class="text-xl font-bold">Imaging Report</h3>
       <div><button onclick="printElement('#printArea')" class="btn btn-secondary text-sm">🖨 Print</button>
+      ${['admin','doctor','radiology','radio'].includes(CURRENT_USER?.role) ? '<button class="btn btn-secondary text-sm" onclick="radReportModal(\''+orderId+'\')">Edit / attach image</button>' : ''}
       <button onclick="closeModal()" class="btn btn-secondary text-sm">Close</button></div>
     </div>
     <div id="printArea">
@@ -3905,6 +4007,7 @@ async function radReportView(orderId) {
       </tbody></table>
       <p><b>Findings:</b></p><p class="whitespace-pre-wrap mb-3">${esc(o.findings||'')}</p>
       <p><b>Impression:</b></p><p class="whitespace-pre-wrap">${esc(o.impression||'')}</p>
+      ${radiologyImageHtml(o.radiologyImage)}
     </div>
   `);
 }

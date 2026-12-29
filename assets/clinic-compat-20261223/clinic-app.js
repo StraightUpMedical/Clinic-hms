@@ -1789,6 +1789,55 @@ async function viewPatients(c) {
     <div id="patientGroupingSummary" class="text-sm text-gray-500 mb-3"></div>
     <div id="patientGroups" class="space-y-3"></div>`;
   renderPatientRows(CACHE.patients);
+  loadPatientDiagnoses(CACHE.patients, document.getElementById("patientGroups"));
+}
+async function loadPatientDiagnoses(list, container) {
+  const uid = CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.uid;
+  const active = () => (container === null || container === void 0 ? void 0 : container.isConnected) && document.getElementById('patientGroups') === container && (CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.uid) === uid;
+  const batches = [];
+  for (let i = 0; i < list.length; i += 10) batches.push(list.slice(i, i + 10));
+  async function worker() {
+    while (batches.length && active()) {
+      const people = batches.shift(),
+        latest = new Map();
+      try {
+        const snap = await db.collection('consultations').where('patientId', 'in', people.map(p => p.id)).get({
+          source: 'server'
+        });
+        if (!active()) return;
+        for (const doc of snap.docs) {
+          const data = doc.data(),
+            stamp = data.createdAt;
+          const time = stamp !== null && stamp !== void 0 && stamp.toMillis ? stamp.toMillis() : stamp !== null && stamp !== void 0 && stamp.seconds ? stamp.seconds * 1000 : new Date(stamp || data.date || 0).getTime();
+          const previous = latest.get(data.patientId);
+          if (!previous || (Number.isFinite(time) ? time : 0) > previous.time) latest.set(data.patientId, {
+            time: Number.isFinite(time) ? time : 0,
+            diagnosis: String(data.diagnosis || '').trim()
+          });
+        }
+        people.forEach(p => {
+          var _latest$get;
+          p.consultationDiagnosis = ((_latest$get = latest.get(p.id)) === null || _latest$get === void 0 ? void 0 : _latest$get.diagnosis) || '';
+          p.diagnosisLoadFailed = false;
+        });
+      } catch (_unused14) {
+        if (!active()) return;
+        people.forEach(p => {
+          p.consultationDiagnosis = '';
+          p.diagnosisLoadFailed = true;
+        });
+      }
+      if (!active()) return;
+      container.querySelectorAll('[data-patient-diagnosis]').forEach(cell => {
+        const person = people.find(p => p.id === cell.getAttribute('data-patient-diagnosis'));
+        if (person) {
+          cell.textContent = person.consultationDiagnosis || person.diagnosis || '-';
+          cell.title = person.diagnosisLoadFailed ? 'Consultation diagnosis could not be loaded. Showing registration diagnosis when available.' : person.consultationDiagnosis ? 'Latest consultation diagnosis' : 'Registration diagnosis';
+        }
+      });
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
 }
 function filterPatients() {
   const q = document.getElementById('patientSearch').value.toLowerCase();
@@ -1836,7 +1885,7 @@ function renderPatientRows(list) {
             <td><a href="#" onclick="openPatient('${patient.id}');return false" class="text-blue-700 font-medium">${esc(patientName(patient))}</a></td>
             <td>${esc(patient.gender || '—')} / ${esc(age)}</td>
             <td>${esc(patient.address || patient.Address || patient.phone || '—')}</td>
-            <td>${esc(patient.diagnosis || patient.bloodGroup || '—')}</td>
+            <td data-patient-diagnosis="${esc(patient.id)}">${esc(patient.consultationDiagnosis || patient.diagnosis || '-')}</td>
             <td>${fmtDate(patient.createdAt)}</td>
             <td><button onclick="openPatient('${patient.id}')" class="text-blue-700 text-sm">Open</button></td>
           </tr>`;
@@ -4886,7 +4935,59 @@ async function saveRadOrder() {
   closeModal();
   renderView('radiology');
 }
+function radiologyImageHtml(image) {
+  if (!image || typeof image.dataUrl !== 'string' || image.dataUrl.length > 700000 || !/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(image.dataUrl)) return '';
+  return '<figure style="margin:16px 0;break-inside:avoid"><figcaption>Attached image - ' + esc(image.name || 'Radiology image') + '</figcaption><img alt="Attached radiology image" src="' + image.dataUrl + '" style="display:block;max-width:100%;max-height:700px;object-fit:contain;margin-top:8px"></figure>';
+}
+async function readRadiologyImage(file) {
+  if (!file || file.size > 500 * 1024 || !file.size) throw new Error('Choose a JPG or PNG image up to 500 KB.');
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the image. Try selecting it again.'));
+    reader.readAsDataURL(file);
+  });
+  const raw = atob(dataUrl.split(',')[1] || '');
+  const type = raw.slice(0, 8) === '\x89PNG\r\n\x1a\n' ? 'image/png' : raw.charCodeAt(0) === 255 && raw.charCodeAt(1) === 216 && raw.charCodeAt(2) === 255 ? 'image/jpeg' : '';
+  if (!type) throw new Error('Choose a valid JPG or PNG image.');
+  const image = {
+    name: String(file.name || 'Radiology image').slice(0, 180),
+    type,
+    size: file.size,
+    dataUrl: 'data:' + type + ';base64,' + dataUrl.split(',')[1]
+  };
+  await new Promise((resolve, reject) => {
+    const photo = new Image();
+    photo.onload = () => photo.naturalWidth && photo.naturalHeight ? resolve() : reject(new Error('The image is empty.'));
+    photo.onerror = () => reject(new Error('This image could not be opened. Export it as JPG or PNG.'));
+    photo.src = image.dataUrl;
+  });
+  return image;
+}
+async function previewRadiologyImage(input) {
+  const preview = document.getElementById('rr_image_preview'),
+    feedback = document.getElementById('rr_image_status');
+  if (!input.files.length) {
+    preview.innerHTML = '';
+    feedback.textContent = '';
+    return;
+  }
+  feedback.textContent = 'Opening image...';
+  try {
+    const file = input.files[0],
+      image = await readRadiologyImage(file);
+    if (!input.isConnected || input.files[0] !== file) return;
+    preview.innerHTML = radiologyImageHtml(image);
+    feedback.textContent = 'Image ready. Save the report to attach it.';
+  } catch (error) {
+    if (input.isConnected) {
+      preview.innerHTML = '';
+      feedback.textContent = error.message;
+    }
+  }
+}
 async function radReportModal(orderId) {
+  if (!['admin', 'doctor', 'radiology', 'radio'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Radiology access required', 'error');
   const doc = await db.collection('radiologyOrders').doc(orderId).get();
   const o = doc.data();
   const p = CACHE.patients.find(x => x.id === o.patientId);
@@ -4900,25 +5001,54 @@ async function radReportModal(orderId) {
     ${o.indication ? `<div class="bg-yellow-50 border border-yellow-200 rounded p-3 mb-3 text-sm"><b>Clinical Indication:</b> ${esc(o.indication)}</div>` : ''}
     <div class="mb-3"><label class="label">Findings *</label><textarea id="rr_findings" class="input" rows="4">${esc(o.findings || '')}</textarea></div>
     <div class="mb-3"><label class="label">Impression / Conclusion</label><textarea id="rr_impression" class="input" rows="2">${esc(o.impression || '')}</textarea></div>
+
+    <div class="mb-3">
+      <label class="label" for="rr_image">Attach image (optional)</label>
+      <input id="rr_image" type="file" class="input" accept="image/jpeg,image/png,.jpg,.jpeg,.png" onchange="previewRadiologyImage(this)">
+      <p class="text-sm text-gray-600">One JPG or PNG, up to 500 KB. Original quality is preserved. DICOM files are not supported.</p>
+      ${o.radiologyImage ? radiologyImageHtml(o.radiologyImage) + '<label><input id="rr_image_remove" type="checkbox"> Remove the saved image</label>' : ''}
+      <div id="rr_image_preview"></div><p id="rr_image_status" role="status" class="text-sm"></p>
+    </div>
     <div class="flex justify-end gap-2">
       <button onclick="closeModal()" class="btn btn-secondary">Cancel</button>
-      <button onclick="saveRadReport('${orderId}')" class="btn btn-primary">Save & Mark Ready</button>
+      <button id="rr_save" onclick="saveRadReport('${orderId}')" class="btn btn-primary">Save & Mark Ready</button>
     </div>
   `);
 }
 async function saveRadReport(orderId) {
+  var _document$getElementB4;
+  if (!['admin', 'doctor', 'radiology', 'radio'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Radiology access required', 'error');
+  const uid = CURRENT_USER.uid,
+    button = document.getElementById('rr_save');
+  if (!button || button.disabled) return;
   const findings = document.getElementById('rr_findings').value.trim();
+  const impression = document.getElementById('rr_impression').value.trim();
   if (!findings) return toast('Findings required', 'error');
-  await db.collection('radiologyOrders').doc(orderId).update({
-    findings,
-    impression: document.getElementById('rr_impression').value.trim(),
-    status: 'ready',
-    completedAt: firebase.firestore.FieldValue.serverTimestamp(),
-    completedBy: CURRENT_USER.uid
-  });
-  toast('Report saved', 'success');
-  closeModal();
-  renderView('radiology');
+  const file = document.getElementById('rr_image').files[0];
+  const remove = (_document$getElementB4 = document.getElementById('rr_image_remove')) === null || _document$getElementB4 === void 0 ? void 0 : _document$getElementB4.checked;
+  button.disabled = true;
+  try {
+    const update = {
+      findings,
+      impression,
+      status: 'ready',
+      completedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      completedBy: uid
+    };
+    if (file) update.radiologyImage = await readRadiologyImage(file);else if (remove) update.radiologyImage = firebase.firestore.FieldValue.delete();
+    if (new TextEncoder().encode(JSON.stringify(update)).length > 850000) throw new Error('The report is too large. Shorten the text or choose a smaller image.');
+    if (!button.isConnected || (CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.uid) !== uid) return;
+    await db.collection('radiologyOrders').doc(orderId).update(update);
+    toast('Report saved', 'success');
+    if (button.isConnected) {
+      closeModal();
+      renderView('radiology');
+    }
+  } catch (error) {
+    if (button.isConnected) toast(error.message || 'Could not save the report. Check your connection and try again.', 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 async function radReportView(orderId) {
   const doc = await db.collection('radiologyOrders').doc(orderId).get();
@@ -4928,6 +5058,7 @@ async function radReportView(orderId) {
     <div class="flex justify-between mb-3">
       <h3 class="text-xl font-bold">Imaging Report</h3>
       <div><button onclick="printElement('#printArea')" class="btn btn-secondary text-sm">🖨 Print</button>
+      ${['admin', 'doctor', 'radiology', 'radio'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) ? '<button class="btn btn-secondary text-sm" onclick="radReportModal(\'' + orderId + '\')">Edit / attach image</button>' : ''}
       <button onclick="closeModal()" class="btn btn-secondary text-sm">Close</button></div>
     </div>
     <div id="printArea">
@@ -4946,6 +5077,7 @@ async function radReportView(orderId) {
       </tbody></table>
       <p><b>Findings:</b></p><p class="whitespace-pre-wrap mb-3">${esc(o.findings || '')}</p>
       <p><b>Impression:</b></p><p class="whitespace-pre-wrap">${esc(o.impression || '')}</p>
+      ${radiologyImageHtml(o.radiologyImage)}
     </div>
   `);
 }
@@ -6425,11 +6557,11 @@ function newSupplyModal() {
   openModal(`<h3 class="text-xl font-bold mb-3">Add Supply</h3><p class="text-sm text-gray-500 mb-3">New supplies start at zero. Log each delivery using Receive.</p><div class="grid grid-cols-2 gap-3"><label class="label col-span-2">Supply name *<input id="supply_name" class="input" maxlength="120"></label><label class="label">Unit<input id="supply_unit" class="input" maxlength="30" value="piece"></label><label class="label">Reorder level<input id="supply_reorder" class="input" type="number" min="0" step="1" value="0"></label></div><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveNewSupply()" class="btn btn-primary">Save supply</button></div>`, 'max-w-xl');
 }
 async function saveNewSupply() {
-  var _document$getElementB4, _document$getElementB5, _document$getElementB6;
+  var _document$getElementB5, _document$getElementB6, _document$getElementB7;
   if (!['admin', 'pharmacy'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only admin or pharmacy can add supplies', 'error');
-  const name = ((_document$getElementB4 = document.getElementById('supply_name')) === null || _document$getElementB4 === void 0 ? void 0 : _document$getElementB4.value.trim()) || '',
-    unit = ((_document$getElementB5 = document.getElementById('supply_unit')) === null || _document$getElementB5 === void 0 ? void 0 : _document$getElementB5.value.trim()) || 'piece',
-    reorder = Number((_document$getElementB6 = document.getElementById('supply_reorder')) === null || _document$getElementB6 === void 0 ? void 0 : _document$getElementB6.value);
+  const name = ((_document$getElementB5 = document.getElementById('supply_name')) === null || _document$getElementB5 === void 0 ? void 0 : _document$getElementB5.value.trim()) || '',
+    unit = ((_document$getElementB6 = document.getElementById('supply_unit')) === null || _document$getElementB6 === void 0 ? void 0 : _document$getElementB6.value.trim()) || 'piece',
+    reorder = Number((_document$getElementB7 = document.getElementById('supply_reorder')) === null || _document$getElementB7 === void 0 ? void 0 : _document$getElementB7.value);
   if (!name) return toast('Enter a supply name', 'error');
   if (!Number.isInteger(reorder) || reorder < 0) return toast('Reorder level must be a whole number at least zero', 'error');
   try {
@@ -6460,11 +6592,11 @@ async function editSupplyModal(id) {
   openModal(`<h3 class="text-xl font-bold mb-3">Manage Supply</h3><div class="grid grid-cols-2 gap-3"><label class="label col-span-2">Supply name *<input id="supply_name" class="input" maxlength="120" value="${esc(x.name || '')}"></label><label class="label">Unit<input id="supply_unit" class="input" maxlength="30" value="${esc(x.unit || 'piece')}"></label><label class="label">Current stock<input class="input bg-gray-100" value="${Number(x.stock || 0)}" disabled></label><label class="label">Reorder level<input id="supply_reorder" class="input" type="number" min="0" step="1" value="${Number(x.reorder || 0)}"></label></div><p class="text-xs text-gray-500 mt-2">Use Receive or Issue / use to change stock.</p><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveSupplyDetails('${id}')" class="btn btn-primary">Save changes</button></div>`, 'max-w-xl');
 }
 async function saveSupplyDetails(id) {
-  var _document$getElementB7, _document$getElementB8, _document$getElementB9;
+  var _document$getElementB8, _document$getElementB9, _document$getElementB0;
   if (!['admin', 'pharmacy'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only admin or pharmacy can manage supplies', 'error');
-  const name = ((_document$getElementB7 = document.getElementById('supply_name')) === null || _document$getElementB7 === void 0 ? void 0 : _document$getElementB7.value.trim()) || '',
-    unit = ((_document$getElementB8 = document.getElementById('supply_unit')) === null || _document$getElementB8 === void 0 ? void 0 : _document$getElementB8.value.trim()) || 'piece',
-    reorder = Number((_document$getElementB9 = document.getElementById('supply_reorder')) === null || _document$getElementB9 === void 0 ? void 0 : _document$getElementB9.value);
+  const name = ((_document$getElementB8 = document.getElementById('supply_name')) === null || _document$getElementB8 === void 0 ? void 0 : _document$getElementB8.value.trim()) || '',
+    unit = ((_document$getElementB9 = document.getElementById('supply_unit')) === null || _document$getElementB9 === void 0 ? void 0 : _document$getElementB9.value.trim()) || 'piece',
+    reorder = Number((_document$getElementB0 = document.getElementById('supply_reorder')) === null || _document$getElementB0 === void 0 ? void 0 : _document$getElementB0.value);
   if (!name) return toast('Enter a supply name', 'error');
   if (!Number.isInteger(reorder) || reorder < 0) return toast('Reorder level must be a whole number at least zero', 'error');
   try {
@@ -6567,15 +6699,15 @@ async function receiveStockModal(type, id) {
  <div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveStockReceipt('${type}','${id}')" class="btn btn-primary">Save receipt and add stock</button></div>`, 'max-w-2xl');
 }
 async function saveStockReceipt(type, id) {
-  var _document$getElementB0, _document$getElementB1, _document$getElementB10, _document$getElementB11, _document$getElementB12, _document$getElementB13, _document$getElementB14;
+  var _document$getElementB1, _document$getElementB10, _document$getElementB11, _document$getElementB12, _document$getElementB13, _document$getElementB14, _document$getElementB15;
   if (!['admin', 'pharmacy'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only admin or pharmacy can receive stock', 'error');
-  const qty = Number((_document$getElementB0 = document.getElementById('receive_qty')) === null || _document$getElementB0 === void 0 ? void 0 : _document$getElementB0.value),
-    cost = (CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) === 'admin' ? Number((_document$getElementB1 = document.getElementById('receive_cost')) === null || _document$getElementB1 === void 0 ? void 0 : _document$getElementB1.value) : 0,
-    supplier = ((_document$getElementB10 = document.getElementById('receive_supplier')) === null || _document$getElementB10 === void 0 ? void 0 : _document$getElementB10.value.trim()) || '',
-    reference = ((_document$getElementB11 = document.getElementById('receive_ref')) === null || _document$getElementB11 === void 0 ? void 0 : _document$getElementB11.value.trim()) || '',
-    batch = ((_document$getElementB12 = document.getElementById('receive_batch')) === null || _document$getElementB12 === void 0 ? void 0 : _document$getElementB12.value.trim()) || '',
-    expiry = ((_document$getElementB13 = document.getElementById('receive_expiry')) === null || _document$getElementB13 === void 0 ? void 0 : _document$getElementB13.value) || '',
-    file = ((_document$getElementB14 = document.getElementById('receive_file')) === null || _document$getElementB14 === void 0 || (_document$getElementB14 = _document$getElementB14.files) === null || _document$getElementB14 === void 0 ? void 0 : _document$getElementB14[0]) || null;
+  const qty = Number((_document$getElementB1 = document.getElementById('receive_qty')) === null || _document$getElementB1 === void 0 ? void 0 : _document$getElementB1.value),
+    cost = (CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) === 'admin' ? Number((_document$getElementB10 = document.getElementById('receive_cost')) === null || _document$getElementB10 === void 0 ? void 0 : _document$getElementB10.value) : 0,
+    supplier = ((_document$getElementB11 = document.getElementById('receive_supplier')) === null || _document$getElementB11 === void 0 ? void 0 : _document$getElementB11.value.trim()) || '',
+    reference = ((_document$getElementB12 = document.getElementById('receive_ref')) === null || _document$getElementB12 === void 0 ? void 0 : _document$getElementB12.value.trim()) || '',
+    batch = ((_document$getElementB13 = document.getElementById('receive_batch')) === null || _document$getElementB13 === void 0 ? void 0 : _document$getElementB13.value.trim()) || '',
+    expiry = ((_document$getElementB14 = document.getElementById('receive_expiry')) === null || _document$getElementB14 === void 0 ? void 0 : _document$getElementB14.value) || '',
+    file = ((_document$getElementB15 = document.getElementById('receive_file')) === null || _document$getElementB15 === void 0 || (_document$getElementB15 = _document$getElementB15.files) === null || _document$getElementB15 === void 0 ? void 0 : _document$getElementB15[0]) || null;
   if (!Number.isInteger(qty) || qty <= 0 || !Number.isFinite(cost) || cost < 0) return toast('Enter a whole quantity and valid unit cost', 'error');
   if (type === 'medication' && Boolean(batch) !== Boolean(expiry)) return toast('Enter both batch number and expiry, or leave both blank.', 'error');
   if (type === 'medication' && !file) return toast('Upload the medication supplier receipt or invoice.', 'error');
@@ -6723,14 +6855,14 @@ async function openStockRequestModal(type = 'medication', selectedId = '') {
   updateTotal();
 }
 async function saveStockRequest(type) {
-  var _document$getElementB15, _document$getElementB16, _document$getElementB17, _document$getElementB18, _document$getElementB19, _document$getElementB20;
+  var _document$getElementB16, _document$getElementB17, _document$getElementB18, _document$getElementB19, _document$getElementB20, _document$getElementB21;
   if (!canSubmitStockRequest()) return toast('Your role cannot submit stock requests', 'error');
-  const itemId = ((_document$getElementB15 = document.getElementById('stock_request_item')) === null || _document$getElementB15 === void 0 ? void 0 : _document$getElementB15.value) || '',
-    qty = Number((_document$getElementB16 = document.getElementById('stock_request_qty')) === null || _document$getElementB16 === void 0 ? void 0 : _document$getElementB16.value),
-    unitCost = ['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) ? Number((_document$getElementB17 = document.getElementById('stock_request_cost')) === null || _document$getElementB17 === void 0 ? void 0 : _document$getElementB17.value) : 0,
-    priority = ((_document$getElementB18 = document.getElementById('stock_request_priority')) === null || _document$getElementB18 === void 0 ? void 0 : _document$getElementB18.value) || 'normal',
-    supplier = ((_document$getElementB19 = document.getElementById('stock_request_supplier')) === null || _document$getElementB19 === void 0 ? void 0 : _document$getElementB19.value.trim()) || '',
-    notes = ((_document$getElementB20 = document.getElementById('stock_request_notes')) === null || _document$getElementB20 === void 0 ? void 0 : _document$getElementB20.value.trim()) || '';
+  const itemId = ((_document$getElementB16 = document.getElementById('stock_request_item')) === null || _document$getElementB16 === void 0 ? void 0 : _document$getElementB16.value) || '',
+    qty = Number((_document$getElementB17 = document.getElementById('stock_request_qty')) === null || _document$getElementB17 === void 0 ? void 0 : _document$getElementB17.value),
+    unitCost = ['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) ? Number((_document$getElementB18 = document.getElementById('stock_request_cost')) === null || _document$getElementB18 === void 0 ? void 0 : _document$getElementB18.value) : 0,
+    priority = ((_document$getElementB19 = document.getElementById('stock_request_priority')) === null || _document$getElementB19 === void 0 ? void 0 : _document$getElementB19.value) || 'normal',
+    supplier = ((_document$getElementB20 = document.getElementById('stock_request_supplier')) === null || _document$getElementB20 === void 0 ? void 0 : _document$getElementB20.value.trim()) || '',
+    notes = ((_document$getElementB21 = document.getElementById('stock_request_notes')) === null || _document$getElementB21 === void 0 ? void 0 : _document$getElementB21.value.trim()) || '';
   if (!['medication', 'supply'].includes(type) || !itemId || !Number.isInteger(qty) || qty < 1 || !Number.isFinite(unitCost) || unitCost < 0 || !['normal', 'urgent'].includes(priority)) return toast('Enter an item, whole quantity, and valid estimated unit price.', 'error');
   try {
     const collection = type === 'medication' ? 'drugs' : 'supplies',
@@ -6836,12 +6968,12 @@ async function reviewStockRequest(id) {
   calc();
 }
 async function saveStockRequestReview(id) {
-  var _document$getElementB21, _document$getElementB22, _document$getElementB23, _document$getElementB24;
+  var _document$getElementB22, _document$getElementB23, _document$getElementB24, _document$getElementB25;
   if (!['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only Admin or Finance can review requests', 'error');
-  const status = ((_document$getElementB21 = document.getElementById('request_review_status')) === null || _document$getElementB21 === void 0 ? void 0 : _document$getElementB21.value) || '',
-    qty = Number((_document$getElementB22 = document.getElementById('request_approved_qty')) === null || _document$getElementB22 === void 0 ? void 0 : _document$getElementB22.value),
-    unitCost = Number((_document$getElementB23 = document.getElementById('request_approved_cost')) === null || _document$getElementB23 === void 0 ? void 0 : _document$getElementB23.value),
-    note = ((_document$getElementB24 = document.getElementById('request_decision_note')) === null || _document$getElementB24 === void 0 ? void 0 : _document$getElementB24.value.trim()) || '';
+  const status = ((_document$getElementB22 = document.getElementById('request_review_status')) === null || _document$getElementB22 === void 0 ? void 0 : _document$getElementB22.value) || '',
+    qty = Number((_document$getElementB23 = document.getElementById('request_approved_qty')) === null || _document$getElementB23 === void 0 ? void 0 : _document$getElementB23.value),
+    unitCost = Number((_document$getElementB24 = document.getElementById('request_approved_cost')) === null || _document$getElementB24 === void 0 ? void 0 : _document$getElementB24.value),
+    note = ((_document$getElementB25 = document.getElementById('request_decision_note')) === null || _document$getElementB25 === void 0 ? void 0 : _document$getElementB25.value.trim()) || '';
   if (!['pending', 'approved', 'ordered', 'received', 'declined'].includes(status) || !Number.isInteger(qty) || qty < 1 || !Number.isFinite(unitCost) || unitCost < 0) return toast('Enter a valid status, approved quantity, and price.', 'error');
   const reviewer = CURRENT_USER.name || CURRENT_USER.fullName || CURRENT_USER.displayName || CURRENT_USER.email || '';
   try {
@@ -6890,9 +7022,9 @@ async function editReceiptCost(id) {
  <div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="saveReceiptCost('${id}')" class="btn btn-primary">Save cost</button></div>`);
 }
 async function saveReceiptCost(id) {
-  var _document$getElementB25;
+  var _document$getElementB26;
   if (!['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only Admin or Finance can enter purchase costs', 'error');
-  const unitCost = Number((_document$getElementB25 = document.getElementById('receipt_unit_cost')) === null || _document$getElementB25 === void 0 ? void 0 : _document$getElementB25.value);
+  const unitCost = Number((_document$getElementB26 = document.getElementById('receipt_unit_cost')) === null || _document$getElementB26 === void 0 ? void 0 : _document$getElementB26.value);
   if (!Number.isFinite(unitCost) || unitCost < 0) return toast('Enter a valid non-negative buying price', 'error');
   try {
     const receiptRef = db.collection('stockReceipts').doc(id),
@@ -6957,11 +7089,11 @@ async function issueSupplyModal(id) {
     </div><div class="flex justify-end gap-2 mt-4"><button onclick="closeModal()" class="btn btn-secondary">Cancel</button><button onclick="confirmSupplyIssue('${id}')" class="btn btn-primary">Record issue</button></div>`, 'max-w-xl');
 }
 async function confirmSupplyIssue(id) {
-  var _document$getElementB26, _document$getElementB27, _document$getElementB28;
+  var _document$getElementB27, _document$getElementB28, _document$getElementB29;
   if (!mayIssueSupplies()) return toast('You do not have access to issue supplies', 'error');
-  const quantity = Number((_document$getElementB26 = document.getElementById('issue_quantity')) === null || _document$getElementB26 === void 0 ? void 0 : _document$getElementB26.value);
-  const patientName = ((_document$getElementB27 = document.getElementById('issue_patient')) === null || _document$getElementB27 === void 0 ? void 0 : _document$getElementB27.value.trim()) || '';
-  const purpose = ((_document$getElementB28 = document.getElementById('issue_purpose')) === null || _document$getElementB28 === void 0 ? void 0 : _document$getElementB28.value.trim()) || '';
+  const quantity = Number((_document$getElementB27 = document.getElementById('issue_quantity')) === null || _document$getElementB27 === void 0 ? void 0 : _document$getElementB27.value);
+  const patientName = ((_document$getElementB28 = document.getElementById('issue_patient')) === null || _document$getElementB28 === void 0 ? void 0 : _document$getElementB28.value.trim()) || '';
+  const purpose = ((_document$getElementB29 = document.getElementById('issue_purpose')) === null || _document$getElementB29 === void 0 ? void 0 : _document$getElementB29.value.trim()) || '';
   if (!Number.isInteger(quantity) || quantity <= 0) return toast('Enter a whole quantity greater than zero', 'error');
   const supplyRef = db.collection('supplies').doc(id);
   const issueRef = db.collection('supplyIssues').doc();
@@ -7328,9 +7460,9 @@ function selectRxDrug(rowId, drugId) {
   refreshInteractionWarnings();
 }
 function handleRxDrugKeydown(event, rowId) {
-  var _document$getElementB29;
+  var _document$getElementB30;
   if (event.key !== 'Enter') return;
-  const first = (_document$getElementB29 = document.getElementById(rowId + '_suggestions')) === null || _document$getElementB29 === void 0 ? void 0 : _document$getElementB29.querySelector('button');
+  const first = (_document$getElementB30 = document.getElementById(rowId + '_suggestions')) === null || _document$getElementB30 === void 0 ? void 0 : _document$getElementB30.querySelector('button');
   if (first) {
     event.preventDefault();
     first.click();
@@ -7625,14 +7757,14 @@ async function saveDrugRow(id) {
   }
 }
 async function addDrug() {
-  var _document$getElementB30;
+  var _document$getElementB31;
   if (!['admin', 'pharmacy'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return toast('Only Pharmacy or Admin can add medicines', 'error');
   const canSetPrices = (CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) === 'admin',
     name = document.getElementById('dc_name').value.trim(),
     price = canSetPrices ? Number(document.getElementById('dc_price').value) || 0 : 0,
     buyingPrice = canSetPrices ? Number(document.getElementById('dc_buying_price').value) || 0 : 0,
     reorder = Number(document.getElementById('dc_reorder').value) || 0;
-  const pediatric = ((_document$getElementB30 = document.getElementById('dc_pediatric')) === null || _document$getElementB30 === void 0 ? void 0 : _document$getElementB30.value) === 'true';
+  const pediatric = ((_document$getElementB31 = document.getElementById('dc_pediatric')) === null || _document$getElementB31 === void 0 ? void 0 : _document$getElementB31.value) === 'true';
   if (!name) return toast('Name required', 'error');
   if (!Number.isInteger(reorder) || reorder < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(buyingPrice) || buyingPrice < 0) return toast('Enter valid prices and reorder level', 'error');
   await db.collection('drugs').add({
@@ -8010,12 +8142,12 @@ function payModeChange() {
   document.getElementById('pay_sha_wrap').classList.toggle('hidden', m !== 'SHA');
 }
 async function savePayment() {
-  var _document$getElementB31, _document$getElementB32, _document$getElementB33, _document$getElementB34;
+  var _document$getElementB32, _document$getElementB33, _document$getElementB34, _document$getElementB35;
   const inp = document.getElementById('pay_patient');
   const isFinance = CURRENT_USER.role === 'finance';
   const selected = selectedPatient('pay_patient');
   const patientNameValue = isFinance ? inp.value.trim() : selected ? patientName(selected) : '';
-  const patientId = isFinance ? ((_document$getElementB31 = document.getElementById('pay_patient_ref')) === null || _document$getElementB31 === void 0 ? void 0 : _document$getElementB31.value.trim()) || '' : inp.dataset.patientId;
+  const patientId = isFinance ? ((_document$getElementB32 = document.getElementById('pay_patient_ref')) === null || _document$getElementB32 === void 0 ? void 0 : _document$getElementB32.value.trim()) || '' : inp.dataset.patientId;
   if (isFinance ? !patientNameValue : !patientId) return toast(isFinance ? 'Enter patient name' : 'Select patient', 'error');
   // 🔒 Check day lock
   const today = todayStr();
@@ -8045,9 +8177,9 @@ async function savePayment() {
     amount,
     mode,
     receipt: receiptNo,
-    mpesaCode: ((_document$getElementB32 = document.getElementById('pay_mpesa')) === null || _document$getElementB32 === void 0 ? void 0 : _document$getElementB32.value.trim()) || '',
-    shaMember: ((_document$getElementB33 = document.getElementById('pay_sha_member')) === null || _document$getElementB33 === void 0 ? void 0 : _document$getElementB33.value.trim()) || '',
-    shaRef: ((_document$getElementB34 = document.getElementById('pay_sha_ref')) === null || _document$getElementB34 === void 0 ? void 0 : _document$getElementB34.value.trim()) || '',
+    mpesaCode: ((_document$getElementB33 = document.getElementById('pay_mpesa')) === null || _document$getElementB33 === void 0 ? void 0 : _document$getElementB33.value.trim()) || '',
+    shaMember: ((_document$getElementB34 = document.getElementById('pay_sha_member')) === null || _document$getElementB34 === void 0 ? void 0 : _document$getElementB34.value.trim()) || '',
+    shaRef: ((_document$getElementB35 = document.getElementById('pay_sha_ref')) === null || _document$getElementB35 === void 0 ? void 0 : _document$getElementB35.value.trim()) || '',
     notes: document.getElementById('pay_notes').value.trim(),
     receivedBy: CURRENT_USER.uid,
     receivedByName: CURRENT_USER.name || CURRENT_USER.email,
@@ -8925,10 +9057,10 @@ function updateInvTotal() {
   if (totalEl) totalEl.textContent = 'KES ' + total.toLocaleString();
 }
 async function saveInvoice(status) {
-  var _document$getElementB35;
+  var _document$getElementB36;
   const inp = document.getElementById('inv_patient');
   const isFinance = CURRENT_USER.role === 'finance';
-  const patientId = isFinance ? ((_document$getElementB35 = document.getElementById('inv_patient_ref')) === null || _document$getElementB35 === void 0 ? void 0 : _document$getElementB35.value.trim()) || '' : inp.dataset.patientId;
+  const patientId = isFinance ? ((_document$getElementB36 = document.getElementById('inv_patient_ref')) === null || _document$getElementB36 === void 0 ? void 0 : _document$getElementB36.value.trim()) || '' : inp.dataset.patientId;
   const enteredPatientName = inp.value.trim();
   if (isFinance ? !enteredPatientName : !patientId) return toast(isFinance ? 'Enter patient name' : 'Select a patient', 'error');
   const rows = [...document.querySelectorAll('#inv_items > div')];
@@ -9090,7 +9222,7 @@ function ipayModeChange() {
   document.getElementById('ipay_sha_wrap').classList.toggle('hidden', m !== 'SHA');
 }
 async function invoicePaymentConfirm(invoiceId) {
-  var _document$getElementB36, _document$getElementB37, _document$getElementB38;
+  var _document$getElementB37, _document$getElementB38, _document$getElementB39;
   const invDoc = await db.collection('invoices').doc(invoiceId).get();
   if (!invDoc.exists) return toast('Invoice not found', 'error');
   const inv = invDoc.data();
@@ -9124,9 +9256,9 @@ async function invoicePaymentConfirm(invoiceId) {
     receipt: receiptNo,
     invoiceId,
     invoiceNumber: inv.number || '',
-    mpesaCode: ((_document$getElementB36 = document.getElementById('ipay_mpesa')) === null || _document$getElementB36 === void 0 ? void 0 : _document$getElementB36.value.trim()) || '',
-    shaMember: ((_document$getElementB37 = document.getElementById('ipay_sha_member')) === null || _document$getElementB37 === void 0 ? void 0 : _document$getElementB37.value.trim()) || '',
-    shaRef: ((_document$getElementB38 = document.getElementById('ipay_sha_ref')) === null || _document$getElementB38 === void 0 ? void 0 : _document$getElementB38.value.trim()) || '',
+    mpesaCode: ((_document$getElementB37 = document.getElementById('ipay_mpesa')) === null || _document$getElementB37 === void 0 ? void 0 : _document$getElementB37.value.trim()) || '',
+    shaMember: ((_document$getElementB38 = document.getElementById('ipay_sha_member')) === null || _document$getElementB38 === void 0 ? void 0 : _document$getElementB38.value.trim()) || '',
+    shaRef: ((_document$getElementB39 = document.getElementById('ipay_sha_ref')) === null || _document$getElementB39 === void 0 ? void 0 : _document$getElementB39.value.trim()) || '',
     notes: document.getElementById('ipay_notes').value.trim(),
     receivedBy: CURRENT_USER.uid,
     receivedByName: CURRENT_USER.name || CURRENT_USER.email,
@@ -9302,11 +9434,11 @@ async function approveStaffDevice(uid, encodedName) {
   }
 }
 async function saveStaffPinReset(encodedEmail) {
-  var _document$getElementB39, _document$getElementB40;
+  var _document$getElementB40, _document$getElementB41;
   if ((CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role) !== 'admin') return toast('Only admins can reset staff PINs', 'error');
   const email = decodeURIComponent(encodedEmail);
-  const pin = ((_document$getElementB39 = document.getElementById('staffPinNew')) === null || _document$getElementB39 === void 0 ? void 0 : _document$getElementB39.value) || '';
-  const confirmPin = ((_document$getElementB40 = document.getElementById('staffPinConfirm')) === null || _document$getElementB40 === void 0 ? void 0 : _document$getElementB40.value) || '';
+  const pin = ((_document$getElementB40 = document.getElementById('staffPinNew')) === null || _document$getElementB40 === void 0 ? void 0 : _document$getElementB40.value) || '';
+  const confirmPin = ((_document$getElementB41 = document.getElementById('staffPinConfirm')) === null || _document$getElementB41 === void 0 ? void 0 : _document$getElementB41.value) || '';
   if (!/^\d{4}$/.test(pin)) return toast('Enter a 4-digit PIN', 'error');
   if (pin !== confirmPin) return toast('The PINs do not match', 'error');
   const legacyPin = await db.collection('pinCodes').doc(pin).get();
