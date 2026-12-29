@@ -36,11 +36,20 @@ async function staffAuthRequest(path, data, requireAdmin = false) {
   return result;
 }
 async function staffWorkerLogin(pin) {
-  let deviceToken = localStorage.getItem('clinicStaffDeviceToken');
+  let deviceToken;
+  try {
+    deviceToken = localStorage.getItem('clinicStaffDeviceToken');
+  } catch (_unused) {
+    throw new Error('Device storage is unavailable. Allow website data and reopen the clinic.');
+  }
   if (!deviceToken) {
     const pairing = await staffAuthRequest('/pair', {});
-    localStorage.setItem('clinicStaffDeviceToken', pairing.deviceToken);
-    localStorage.setItem('clinicStaffPairCode', pairing.code);
+    try {
+      localStorage.setItem('clinicStaffPairCode', pairing.code);
+      localStorage.setItem('clinicStaffDeviceToken', pairing.deviceToken);
+    } catch (_unused2) {
+      throw new Error('Cannot save device approval. Allow website data and reopen the clinic.');
+    }
     throw new Error('This device needs admin approval. Pairing code: ' + pairing.code + '. Give this code to admin, then enter your PIN again.');
   }
   try {
@@ -49,7 +58,9 @@ async function staffWorkerLogin(pin) {
       pin
     });
     await auth.signInWithCustomToken(result.token);
-    localStorage.removeItem('clinicStaffPairCode');
+    try {
+      localStorage.removeItem('clinicStaffPairCode');
+    } catch (_unused3) {/* Already signed in. */}
   } catch (error) {
     const code = error.message.includes('unavailable') || error.message.includes('limit') ? ' This device may still need admin approval. Pairing code: ' + (localStorage.getItem('clinicStaffPairCode') || 'request a new pairing code') + '.' : '';
     throw new Error(error.message + code);
@@ -683,7 +694,7 @@ async function viewSawyers(container) {
           await refresh().catch(() => {
             feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.';
           });
-        } catch (_unused) {
+        } catch (_unused4) {
           feedback.textContent = 'Could not save the entry. Check your permissions and connection.';
         } finally {
           button.disabled = false;
@@ -718,7 +729,7 @@ async function viewSawyers(container) {
       await loadPatients(ref.id).then(loadRecord).catch(() => {
         status.textContent = 'Patient registered. Reopen Sawyers to refresh.';
       });
-    } catch (_unused2) {
+    } catch (_unused5) {
       status.textContent = 'Could not register the patient. Check your permissions and connection.';
     } finally {
       button.disabled = false;
@@ -858,7 +869,7 @@ async function viewSumGirls(container) {
           await refresh().catch(() => {
             feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.';
           });
-        } catch (_unused3) {
+        } catch (_unused6) {
           feedback.textContent = 'Could not save the entry. Check your permissions and connection.';
         } finally {
           button.disabled = false;
@@ -893,7 +904,7 @@ async function viewSumGirls(container) {
       await loadPatients(ref.id).then(loadRecord).catch(() => {
         status.textContent = 'Patient registered. Reopen SUM Children Home Girls to refresh.';
       });
-    } catch (_unused4) {
+    } catch (_unused7) {
       status.textContent = 'Could not register the patient. Check your permissions and connection.';
     } finally {
       button.disabled = false;
@@ -1089,7 +1100,7 @@ async function viewContracts(container) {
           await refresh().catch(() => {
             feedback.textContent = 'Entry saved. Reopen this patient to refresh.';
           });
-        } catch (_unused5) {
+        } catch (_unused8) {
           feedback.textContent = 'Could not save the entry. Check permissions and connection.';
         } finally {
           button.disabled = false;
@@ -1157,13 +1168,13 @@ async function viewContracts(container) {
           form.reset();
           feedback.textContent = kind === 'charge' ? 'Charge posted and funds balance reduced.' : 'Funds added.';
           await loadFunds(contractId, host, version);
-        } catch (_unused6) {
+        } catch (_unused9) {
           feedback.textContent = 'Could not post the account entry. Check permissions and connection.';
         } finally {
           if (button.isConnected) button.disabled = false;
         }
       };
-    } catch (_unused7) {
+    } catch (_unused0) {
       if (active() && selectionVersion === version) host.textContent = 'Finance account is unavailable.';
     }
   }
@@ -1191,7 +1202,7 @@ async function viewContracts(container) {
       await loadPatients(ref.id).then(loadRecord).catch(() => {
         status.textContent = 'Registered. Reopen Contract Patients to refresh.';
       });
-    } catch (_unused8) {
+    } catch (_unused1) {
       status.textContent = 'Could not register the contract patient. Check permissions and connection.';
     } finally {
       button.disabled = false;
@@ -1278,7 +1289,7 @@ async function viewMission(container) {
         <button type="submit" class="btn btn-primary">Register person</button>
         <button type="button" id="missionRegisterNew" class="btn btn-secondary" style="display:none">Register a new person</button>
       </form>
-    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin and Reception staff.</p>'}
+    </details>` : '<p class="border rounded p-3 text-sm text-gray-600">Patient registration is available to Admin, Reception and Doctor staff.</p>'}
     <div id="missionDetails" class="space-y-4"></div>
   </section>`);
   container.replaceChildren(panel);
@@ -1336,8 +1347,8 @@ async function viewMission(container) {
     });
     if (!active()) return;
     missionPeople = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
+      ...doc.data(),
+      id: doc.id
     }));
     renderTypeTabs();
     renderPatientOptions(selected);
@@ -1375,7 +1386,7 @@ async function viewMission(container) {
       await syncStudentNote(person, sectionKey, recordId);
       feedback.textContent = 'Copied to the school Clinic Visits record.';
       await loadRecord();
-    } catch (_unused9) {
+    } catch (_unused10) {
       schoolSyncStates.set(recordId, 'failed');
       feedback.textContent = 'Saved in Clinic HMS. School copy failed; check the admission number and retry.';
       button.disabled = false;
@@ -1454,7 +1465,7 @@ async function viewMission(container) {
             try {
               await syncStudentNote(person, key, entryRef.id);
               feedback.textContent = 'Entry saved and copied to the school Clinic Visits record.';
-            } catch (_unused0) {
+            } catch (_unused11) {
               schoolSyncStates.set(entryRef.id, 'failed');
               feedback.textContent = 'Entry saved in Clinic HMS. School copy failed; check the admission number and retry.';
             }
@@ -1466,7 +1477,7 @@ async function viewMission(container) {
           await refresh().catch(() => {
             feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.';
           });
-        } catch (_unused1) {
+        } catch (_unused12) {
           feedback.textContent = 'Could not save the entry. Check your permissions and connection.';
         } finally {
           button.disabled = false;
@@ -1477,6 +1488,48 @@ async function viewMission(container) {
       });
     }));
   }
+  function admissionKey(value) {
+    return String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+  }
+  async function registerStudent(data) {
+    const key = admissionKey(data.missionRef);
+    // Older registrations have random document IDs. Check them before reserving a new ID.
+    const snapshot = await patients.where('personType', '==', 'student').get({
+      source: 'server'
+    });
+    const matches = snapshot.docs.filter(doc => admissionKey(doc.data().missionRef) === key);
+    if (!active()) return null;
+    if (matches.length > 1) {
+      status.textContent = 'Multiple students have this admission number. Ask an administrator to review them. No record was added.';
+      return null;
+    }
+    let existing = matches[0];
+    if (!existing) {
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+      const id = 'student_' + Array.from(new Uint8Array(bytes), n => ('0' + n.toString(16)).slice(-2)).join('');
+      const ref = patients.doc(id);
+      existing = await db.runTransaction(async tx => {
+        const found = await tx.get(ref);
+        if (!active()) throw new Error('Session changed');
+        if (found.exists) return found;
+        tx.set(ref, data);
+        return null;
+      });
+      if (!existing) return ref;
+    }
+    if (!active()) return null;
+    const record = existing.data();
+    if (record.personType !== 'student' || admissionKey(record.missionRef) !== key) {
+      status.textContent = 'Registration conflict. Ask an administrator to review the record.';
+      return null;
+    }
+    activeType = 'student';
+    await loadPatients(existing.id);
+    if (!active()) return null;
+    await loadRecord();
+    status.textContent = 'Already registered. Check the selected student before adding a visit. No record was added.';
+    return null;
+  }
   picker.onchange = loadRecord;
   if (registration) registration.querySelector('#missionRegisterNew').onclick = () => {
     picker.value = '';
@@ -1485,15 +1538,8 @@ async function viewMission(container) {
   };
   if (registration) registration.onsubmit = async event => {
     event.preventDefault();
-    const button = registration.querySelector('button');
-    const {
-      firstName,
-      lastName,
-      dob,
-      personType,
-      departmentOrClass,
-      missionRef
-    } = Object.fromEntries(new FormData(registration));
+    const button = registration.querySelector('[type=submit]');
+    const [firstName, lastName, dob, personType, departmentOrClass, missionRef] = ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef'].map(name => registration.elements[name].value);
     if (picker.value || !active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee', 'student'].includes(personType)) return;
     if (personType === 'student' && !missionRef.trim()) {
       status.textContent = 'Enter the school admission number so visits can be matched to the school record.';
@@ -1501,7 +1547,7 @@ async function viewMission(container) {
     }
     button.disabled = true;
     try {
-      const ref = await patients.add({
+      const data = {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         dob,
@@ -1510,14 +1556,16 @@ async function viewMission(container) {
         missionRef: missionRef.trim(),
         createdBy: uid,
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
-      });
+      };
+      const ref = personType === 'student' ? await registerStudent(data) : await patients.add(data);
+      if (!ref || !active()) return;
       registration.reset();
       activeType = personType;
       status.textContent = `${personType === 'student' ? 'Student' : 'Employee'} registered.`;
       await loadPatients(ref.id).then(loadRecord).catch(() => {
         status.textContent = 'Registered. Reopen Mission Employees & Students to refresh.';
       });
-    } catch (_unused10) {
+    } catch (_unused13) {
       status.textContent = 'Could not register the patient. Check your permissions and connection.';
     } finally {
       button.disabled = false;
@@ -8764,10 +8812,7 @@ async function openDailyFinancialReport(reportId) {
   let invoices = Array.isArray(report.invoices) ? report.invoices : [];
   if (report.detailStorage === 'subcollections') {
     try {
-      const [p, i] = await Promise.all([
-        db.collection('dailyFinancialReports').doc(reportId).collection('payments').get(),
-        db.collection('dailyFinancialReports').doc(reportId).collection('invoices').get()
-      ]);
+      const [p, i] = await Promise.all([db.collection('dailyFinancialReports').doc(reportId).collection('payments').get(), db.collection('dailyFinancialReports').doc(reportId).collection('invoices').get()]);
       payments = p.docs.map(doc => doc.data());
       invoices = i.docs.map(doc => doc.data());
     } catch (error) {

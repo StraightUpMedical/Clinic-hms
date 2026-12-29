@@ -518,6 +518,7 @@ async function pinSubmit() {
     await window.clinicPinSignIn(pin);
     pinClear();
   } catch (error) {
+    pinClear();
     if (['auth/user-not-found', 'auth/wrong-password', 'auth/invalid-credential'].includes(error.code)) pinShowError('Invalid PIN');else if (error.code === 'permission-denied') pinShowError('Access denied. Contact admin.');else pinShowError(error.message || 'Could not sign in. Check your connection and try again.');
   } finally {
     clinicPinBusy = false;
@@ -544,7 +545,7 @@ async function pinSubmit() {
 <script src="./assets/clinic-compat-20261223/firebase-app-compat.js"></script>
 <script src="./assets/clinic-compat-20261223/firebase-auth-compat.js"></script>
 <script src="./assets/clinic-compat-20261223/firebase-firestore-compat.js"></script>
-<script src="./assets/clinic-compat-20261223/clinic-app.js?v=notice-20261229"></script>
+<script src="./assets/clinic-compat-20261223/clinic-app.js?v=27b96c5e4c243c31"></script>
 <script>
 if (typeof window.clinicPinSignIn !== 'function') {
   pinShowError('Sign-in could not start. Check your connection and reload the page.');
@@ -596,4 +597,3 @@ if (typeof window.clinicPinSignIn !== 'function') {
 </script>
 </body>
 </html>
-
