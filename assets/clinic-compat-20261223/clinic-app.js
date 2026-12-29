@@ -8760,8 +8760,20 @@ async function openDailyFinancialReport(reportId) {
   if (!doc.exists) return toast('Report not found', 'error');
   const report = doc.data();
   const money = value => 'KES ' + (Number(value) || 0).toLocaleString();
-  const payments = Array.isArray(report.payments) ? report.payments : [];
-  const invoices = Array.isArray(report.invoices) ? report.invoices : [];
+  let payments = Array.isArray(report.payments) ? report.payments : [];
+  let invoices = Array.isArray(report.invoices) ? report.invoices : [];
+  if (report.detailStorage === 'subcollections') {
+    try {
+      const [p, i] = await Promise.all([
+        db.collection('dailyFinancialReports').doc(reportId).collection('payments').get(),
+        db.collection('dailyFinancialReports').doc(reportId).collection('invoices').get()
+      ]);
+      payments = p.docs.map(doc => doc.data());
+      invoices = i.docs.map(doc => doc.data());
+    } catch (error) {
+      return toast('Report details could not be loaded. Check access and try again.', 'error');
+    }
+  }
   const c = document.getElementById('mainContent');
   c.innerHTML = `
     <div class="flex justify-between items-center gap-3 flex-wrap mb-4">
