@@ -34,7 +34,8 @@ for (const name of ['firebase-app-compat.js','firebase-auth-compat.js','firebase
     .replace(/\/\/# sourceMappingURL=.*$/gm, '');
   fs.writeFileSync(path.join(assets, name), transpile(sdk, name));
 }
-let html = source.replace(main[0], '<script src="./assets/clinic-compat-20261223/clinic-app.js"></script>');
+const release = require('crypto').createHash('sha256').update(source).update(fs.readFileSync(path.join(assets, 'clinic-app.js'))).digest('hex').slice(0, 16);
+let html = source.replace(main[0], '<script src="./assets/clinic-compat-20261223/clinic-app.js?v=' + release + '"></script>');
 html = html.replace(boot[0], '<script>' + transpile(boot[2], 'clinic-boot.js') + '</script>');
 html = html.replace(/<script async src="https:\/\/cdn.tailwindcss.com"><\/script>/, '<link rel="stylesheet" href="./assets/clinic-compat-20261223/tailwind.css">');
 html = html.replace(/<script src="https:\/\/www.gstatic.com\/firebasejs\/10.12.0\/(firebase-[^"]+)"><\/script>/g,
