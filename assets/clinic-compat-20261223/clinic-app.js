@@ -127,8 +127,6 @@ auth.onAuthStateChanged(async user => {
   var _auth$currentUser4;
   const request = ++authRequest;
   if (!user) {
-    clearInterval(dailyReportTimer);
-    dailyReportTimer = null;
     CURRENT_USER = null;
     ++viewRequest;
     pinProgress();
@@ -159,7 +157,6 @@ auth.onAuthStateChanged(async user => {
   document.getElementById('appScreen').classList.remove('hidden');
   document.getElementById('currentUser').textContent = CURRENT_USER.name || CURRENT_USER.email;
   document.getElementById('currentRole').textContent = CURRENT_USER.role;
-  if (['admin', 'finance'].includes(CURRENT_USER.role)) startDailyFinancialReportSchedule();
   if (CURRENT_USER.role === 'pending') {
     document.getElementById('navTabs').replaceChildren();
     document.getElementById('mainContent').innerHTML = '<div class="card p-6 text-center"><h2 class="text-xl font-bold mb-2">Account Pending</h2>' + '<p class="text-gray-600">Your account is created but no role has been assigned yet. ' + 'Ask the admin to assign you a role in Firebase Console → Firestore → users → your UID.</p></div>';
@@ -448,7 +445,7 @@ function fmtDate(ts) {
   });
 }
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  return new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 function toast(msg, type = 'info') {
   const colors = {
@@ -7979,7 +7976,9 @@ async function savePayment() {
     if (lockDoc.exists && lockDoc.data().locked === true) {
       return toast('Today is locked. Contact admin to unlock before recording new payments.', 'error');
     }
-  } catch (e) {/* ignore lock check errors */}
+  } catch (e) {
+    return toast('Could not verify the day lock. Try again before recording payment.', 'error');
+  }
   const items = [...document.querySelectorAll('#pay_items > div')].map(r => ({
     desc: r.querySelector('.pay-item-desc').value.trim(),
     amount: parseFloat(r.querySelector('.pay-item-amt').value) || 0
@@ -8415,7 +8414,7 @@ async function renderBalances() {
 // ============================================================
 // DAY-END CASH-UP
 // ============================================================
-let DAYEND_DATE = new Date().toISOString().slice(0, 10);
+let DAYEND_DATE = todayStr();
 async function renderDayEnd() {
   const d = DAYEND_DATE;
   const [paysSnap, visitsSnap, lockDoc] = await Promise.all([db.collection('payments').where('date', '==', d).get(), db.collection('visits').where('date', '==', d).get(), db.collection('dayLocks').doc(d).get()]);
@@ -8726,107 +8725,6 @@ async function viewInvoices(c) {
       </tbody></table>` : '<p class="text-gray-400">No invoices match this filter.</p>'}
     </div>`;
 }
-let dailyReportTimer = null;
-let dailyReportRun = null;
-function nairobiDayAndWindow(now = new Date()) {
-  const day = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Nairobi',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(now);
-  const end = new Date(day + 'T14:00:00.000Z');
-  return {
-    day,
-    start: new Date(end.getTime() - 24 * 60 * 60 * 1000),
-    end
-  };
-}
-function startDailyFinancialReportSchedule() {
-  clearInterval(dailyReportTimer);
-  const runIfDue = () => {
-    if (!['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return;
-    const {
-      end
-    } = nairobiDayAndWindow();
-    if (Date.now() >= end.getTime()) ensureDailyFinancialReport();
-  };
-  runIfDue();
-  dailyReportTimer = setInterval(runIfDue, 60 * 1000);
-}
-async function ensureDailyFinancialReport() {
-  if (dailyReportRun || !['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return dailyReportRun;
-  const {
-    day,
-    start,
-    end
-  } = nairobiDayAndWindow();
-  dailyReportRun = (async () => {
-    const reportRef = db.collection('dailyFinancialReports').doc(day);
-    const existing = await reportRef.get();
-    if (existing.exists) return;
-    const [paymentSnap, invoiceSnap, openInvoiceSnap] = await Promise.all([db.collection('payments').where('createdAt', '>=', firebase.firestore.Timestamp.fromDate(start)).where('createdAt', '<', firebase.firestore.Timestamp.fromDate(end)).get(), db.collection('invoices').where('createdAt', '>=', firebase.firestore.Timestamp.fromDate(start)).where('createdAt', '<', firebase.firestore.Timestamp.fromDate(end)).get(), db.collection('invoices').get()]);
-    const payments = paymentSnap.docs.map(doc => {
-      var _p$createdAt2;
-      const p = doc.data();
-      return {
-        patientName: p.patientName || p.patientId || '',
-        receipt: p.receipt || '',
-        mpesaCode: p.mpesaCode || '',
-        shaRef: p.shaRef || '',
-        mode: p.mode || '',
-        amount: Number(p.amount) || 0,
-        receivedByName: p.receivedByName || '',
-        createdAt: (_p$createdAt2 = p.createdAt) !== null && _p$createdAt2 !== void 0 && _p$createdAt2.toDate ? p.createdAt.toDate().toISOString() : ''
-      };
-    });
-    const dayInvoices = invoiceSnap.docs.map(doc => {
-      const i = doc.data();
-      return {
-        number: i.number || '',
-        patientName: i.patientName || '',
-        status: i.status || 'draft',
-        total: Number(i.total) || 0,
-        paid: Number(i.paid) || 0
-      };
-    });
-    const byMode = {};
-    payments.forEach(p => {
-      byMode[p.mode || 'Other'] = (byMode[p.mode || 'Other'] || 0) + p.amount;
-    });
-    const totalReceived = payments.reduce((sum, p) => sum + p.amount, 0);
-    const issuedInvoices = dayInvoices.filter(i => ['issued', 'partial', 'paid', 'overdue'].includes(i.status));
-    const totalInvoiced = issuedInvoices.reduce((sum, i) => sum + i.total, 0);
-    const outstandingBalance = openInvoiceSnap.docs.reduce((sum, doc) => {
-      const i = doc.data();
-      return ['issued', 'partial', 'overdue'].includes(i.status) ? sum + Math.max(0, (Number(i.total) || 0) - (Number(i.paid) || 0)) : sum;
-    }, 0);
-    const data = {
-      date: day,
-      windowStart: start.toISOString(),
-      windowEnd: end.toISOString(),
-      generatedAt: firebase.firestore.Timestamp.now(),
-      createdBy: CURRENT_USER.uid,
-      paymentCount: payments.length,
-      invoiceCount: issuedInvoices.length,
-      totalReceived,
-      totalInvoiced,
-      outstandingBalance,
-      byMode,
-      payments,
-      invoices: issuedInvoices
-    };
-    await db.runTransaction(async transaction => {
-      const current = await transaction.get(reportRef);
-      if (!current.exists) transaction.set(reportRef, data);
-    });
-  })().catch(error => {
-    console.error('Daily financial report could not be created:', error);
-  }).finally(() => {
-    dailyReportRun = null;
-  });
-  return dailyReportRun;
-}
 async function viewDailyFinancialReports(container) {
   if (!['admin', 'finance'].includes(CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role)) return;
   const snap = await db.collection('dailyFinancialReports').orderBy('date', 'desc').limit(90).get();
@@ -8837,7 +8735,7 @@ async function viewDailyFinancialReports(container) {
   container.innerHTML = `
     <header class="dashboard-heading">
       <h2>Daily Financial Reports</h2>
-      <p>Prepared at 5:00 p.m. Nairobi time. Each report includes activity from 5:00 p.m. the previous day through 5:00 p.m. on the report date, so after-hours activity rolls into the following day.</p>
+      <p>New reports close at midnight Nairobi time and cover the completed calendar day. Older reports retain their original reporting windows.</p>
     </header>
     <div class="card p-4">
       ${reports.length ? `<div class="overflow-x-auto"><table><thead><tr>
@@ -8845,7 +8743,7 @@ async function viewDailyFinancialReports(container) {
       </tr></thead><tbody>
         ${reports.map(r => `<tr>
           <td><b>${esc(r.date || r.id)}</b></td>
-          <td>5:00 p.m. previous day–5:00 p.m. report day</td>
+          <td>${r.windowType === 'midnight' ? 'Midnight–midnight, Nairobi' : '5:00 p.m. previous day–5:00 p.m. report day'}</td>
           <td>${Number(r.paymentCount) || 0}</td>
           <td>KES ${(Number(r.totalReceived) || 0).toLocaleString()}</td>
           <td>${Number(r.invoiceCount) || 0}</td>
@@ -8853,7 +8751,7 @@ async function viewDailyFinancialReports(container) {
           <td>KES ${(Number(r.outstandingBalance) || 0).toLocaleString()}</td>
           <td><button onclick="openDailyFinancialReport('${esc(r.id)}')" class="text-blue-700 font-semibold">Open</button></td>
         </tr>`).join('')}
-      </tbody></table></div>` : '<p class="text-gray-500">No daily reports have been generated yet. The first report will appear after 5:00 p.m.</p>'}
+      </tbody></table></div>` : '<p class="text-gray-500">No daily reports have been generated yet. The first midnight report will appear after the scheduled close.</p>'}
     </div>`;
 }
 async function openDailyFinancialReport(reportId) {
@@ -8868,7 +8766,7 @@ async function openDailyFinancialReport(reportId) {
   c.innerHTML = `
     <div class="flex justify-between items-center gap-3 flex-wrap mb-4">
       <div><h2 class="text-2xl font-bold">Financial Report — ${esc(report.date || reportId)}</h2>
-      <p class="text-sm text-gray-600">5:00 p.m. previous day–5:00 p.m. report day, Nairobi time · Generated ${esc(fmtDate(report.generatedAt))}</p></div>
+      <p class="text-sm text-gray-600">${report.windowType === 'midnight' ? 'Midnight to midnight, Nairobi time' : '5:00 p.m. previous day–5:00 p.m. report day, Nairobi time'} · Generated ${esc(fmtDate(report.generatedAt))}</p></div>
       <div class="flex gap-2"><button onclick="renderView('dailyFinancialReports')" class="btn btn-secondary">Back to reports</button>
       <button onclick="printElement('#mainContent')" class="btn btn-primary">Print report</button></div>
     </div>
