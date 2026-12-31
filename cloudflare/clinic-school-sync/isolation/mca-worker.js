@@ -344,12 +344,21 @@ async function mcaCredentialCheck(request, env, origin) {
   const profile=await clinicDocument(token,"users/"+claims.sub);
   if (getField(profile,"disabled")===true || getField(profile,"active")===false || fieldString(profile,"role")!=="admin")
     return json({error:"Administrator access is required."},403,origin);
-  const school={id:"mca",projectId:"mara-christian-academy",secret:"MCA_FIREBASE_SERVICE_ACCOUNT"};
-  const access=await schoolAccessToken(env,school);
-  const response=await fetch("https://firestore.googleapis.com/v1/projects/mara-christian-academy/databases/(default)",{
-    headers:{Authorization:"Bearer "+access}
-  });
-  if(!response.ok) throw new Error("MCA database access is not configured.");
+  const fail=(stage,status=0)=>json({error:"MCA diagnostic: "+stage+" ("+status+")",stage,upstreamStatus:status},503,origin);
+  let account;
+  try {account=JSON.parse(env.MCA_FIREBASE_SERVICE_ACCOUNT || "{}");} catch {return fail("credential_format");}
+  if (account.project_id!=="mara-christian-academy" || !String(account.client_email||"").endsWith("@mara-christian-academy.iam.gserviceaccount.com") || !account.private_key) return fail("credential_identity");
+  let assertion;
+  try {assertion=await signServiceJwt(account);} catch {return fail("credential_signing");}
+  let authResponse;
+  try {authResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion})});} catch {return fail("token_network");}
+  if(!authResponse.ok) return fail("token_response",authResponse.status);
+  let authBody;
+  try {authBody=await authResponse.json();} catch {return fail("token_format");}
+  if(!authBody.access_token) return fail("token_format");
+  let response;
+  try {response=await fetch("https://firestore.googleapis.com/v1/projects/mara-christian-academy/databases/(default)",{headers:{Authorization:"Bearer "+authBody.access_token}});} catch {return fail("database_network");}
+  if(!response.ok) return fail("database_response",response.status);
   return json({ok:true},200,origin);
 }
 export default {
@@ -367,11 +376,12 @@ export default {
       }
     });
     const path = new URL(request.url).pathname;
-    if (request.method !== "POST" || !["/sync","/students","/student-match","/confirm-school","/credential-check"].includes(path)) {
+    if (request.method !== "POST" || !["/sync","/students","/student-match","/student-search","/confirm-school","/credential-check"].includes(path)) {
       return json({ error: "Not found." }, 404, origin);
     }
     try {
       if (path==="/credential-check") return await mcaCredentialCheck(request,env,origin);
+      if (path==="/student-search") return await routing.searchStudents(request,env,origin);
       if (path==="/students") return await schoolStudents(request,env,origin);
       if (path!=="/sync") return await routing.directoryOrConfirmation(request,env,origin,path==="/confirm-school");
       return await syncVisit(request, env, origin);

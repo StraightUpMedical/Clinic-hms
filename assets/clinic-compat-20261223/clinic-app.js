@@ -1269,6 +1269,14 @@ async function viewMission(container) {
     <p class="text-sm text-gray-600">Mission employee and student registrations with dedicated medical records.</p>
     <p class="text-xs text-gray-500">New student clinical notes are copied to the school Clinic Visits record by admission number. Employee, appointment, and billing notes stay in Clinic HMS.</p>
     <p role="status" id="missionStatus" class="text-sm">Loading Mission persons…</p>
+    <div class="border rounded p-3 space-y-2" id="missionSearchBox">
+      <label class="label">Find an employee or school student by name or admission number
+        <input class="input" id="missionSearch" maxlength="50" autocomplete="off" placeholder="Name or admission number">
+      </label>
+      <button type="button" id="missionSearchButton" class="btn btn-secondary">Search people</button>
+      <p id="missionSearchStatus" class="text-sm text-gray-600" role="status">Search registered people and both school student directories.</p>
+      <div id="missionSearchResults" class="space-y-2" role="list"></div>
+    </div>
     <div id="missionTypeTabs" class="flex gap-2 overflow-x-auto py-1" role="tablist" aria-label="People type">
       <button type="button" class="btn btn-primary" role="tab" aria-selected="true" data-type="*">All</button>
       <button type="button" class="btn btn-secondary" role="tab" aria-selected="false" data-type="employee">Employees</button>
@@ -1284,6 +1292,7 @@ async function viewMission(container) {
         <label class="label">Person type
           <select class="input" name="personType" required><option value="employee">Employee</option><option value="student">Student</option></select>
         </label>
+        <label class="label" id="missionEmployerLabel">Employer <select class="input" name="employer"><option value="">Choose employer</option><option value="mchs">Mara Christian High School</option><option value="mca">Mara Christian Academy</option><option value="sum">SUM</option><option value="ten31">Ten31</option><option value="other">Other</option></select></label>
         <label class="label">School for students <select class="input" name="schoolId"><option value="">Choose school</option><option value="mchs">Mara Christian High School</option><option value="mca">Mara Christian Academy</option></select></label>
         <button type="button" id="missionFindMca" class="btn btn-secondary">Find MCA student</button>
         <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
@@ -1302,12 +1311,17 @@ async function viewMission(container) {
   const typeTabs = panel.querySelector('#missionTypeTabs');
   const details = panel.querySelector('#missionDetails');
   const registration = panel.querySelector('#missionRegistration');
+  const searchInput = panel.querySelector('#missionSearch');
+  const searchButton = panel.querySelector('#missionSearchButton');
+  const searchStatus = panel.querySelector('#missionSearchStatus');
+  const searchResults = panel.querySelector('#missionSearchResults');
   const active = () => {
     var _auth$currentUser10;
     return panel.isConnected && ((_auth$currentUser10 = auth.currentUser) === null || _auth$currentUser10 === void 0 ? void 0 : _auth$currentUser10.uid) === uid;
   };
   let selectionVersion = 0;
   let missionPeople = [];
+  let searchVersion = 0;
   let mcaAvailable = false;
   let activeType = '*';
   const schoolSyncStates = new Map();
@@ -1315,12 +1329,13 @@ async function viewMission(container) {
     if (!registration) return;
     const person = missionPeople.find(item => item.id === picker.value);
     registration.reset();
-    ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId'].forEach(name => {
+    ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId', 'employer'].forEach(name => {
       const field = registration.elements[name];
       if (person) field.value = person[name] || '';
       field.disabled = Boolean(person);
     });
     if (!person && activeType !== '*') registration.elements.personType.value = activeType;
+    registration.querySelector('#missionEmployerLabel').hidden = registration.elements.personType.value !== 'employee';
     registration.querySelector('[type="submit"]').style.display = person ? 'none' : '';
     registration.querySelector('#missionRegisterNew').style.display = person ? '' : 'none';
     const hint = registration.querySelector('#missionRegistrationHint');
@@ -1340,7 +1355,13 @@ async function viewMission(container) {
     const visiblePeople = missionPeople.filter(person => activeType === '*' || person.personType === activeType);
     picker.replaceChildren(new Option('Choose a person', ''));
     visiblePeople.forEach(person => {
-      const typeLabel = person.personType === 'student' ? person.clinicCollection === 'mcaMissionPatients' ? 'Student - MCA' : 'Student - existing' : 'Employee';
+      const typeLabel = person.personType === 'student' ? person.clinicCollection === 'mcaMissionPatients' ? 'Student - MCA' : 'Student - existing' : 'Employee' + (person.employer ? ' - ' + ({
+        mchs: 'Mara High',
+        mca: 'MCA',
+        sum: 'SUM',
+        ten31: 'Ten31',
+        other: 'Other'
+      }[person.employer] || person.employer) : '');
       const reference = person.missionRef ? ` · ${person.missionRef}` : '';
       picker.add(new Option(`${person.lastName || ''}, ${person.firstName || ''} · ${typeLabel}${reference}`, person.id));
     });
@@ -1380,6 +1401,132 @@ async function viewMission(container) {
     renderPatientOptions(selected);
     fillRegistrationFromSelection();
   }
+  function schoolName(id) {
+    return id === 'mca' ? 'MCA' : 'Mara High';
+  }
+  function displaySearchResult(label, action) {
+    const row = document.createElement('div');
+    row.setAttribute('role', 'listitem');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-secondary w-full text-left';
+    button.textContent = label;
+    button.onclick = action;
+    row.appendChild(button);
+    searchResults.appendChild(row);
+  }
+  async function selectSchoolSearchResult(result, version) {
+    if (!mayRegister || !active() || searchVersion !== version || !registration) return;
+    searchStatus.textContent = 'Checking the school student identity.';
+    try {
+      const student = await findSchoolStudent(result.missionRef, result.schoolId);
+      if (!active() || searchVersion !== version) return;
+      if (student.schoolId !== result.schoolId || student.studentId !== result.studentId || admissionKey(student.missionRef) !== admissionKey(result.missionRef)) throw new Error('The school result changed. Search again.');
+      const matches = missionPeople.filter(person => person.personType === 'student' && admissionKey(person.missionRef) === admissionKey(student.missionRef));
+      if (matches.length) {
+        const same = matches.length === 1 && (result.schoolId === 'mca' ? matches[0].clinicCollection === 'mcaMissionPatients' && matches[0].schoolId === 'mca' && matches[0].schoolStudentId === student.studentId : matches[0].clinicCollection === 'missionPatients' && matches[0].schoolId === 'mchs' && String(matches[0].firstName || '').trim().toUpperCase() === student.firstName.trim().toUpperCase() && String(matches[0].lastName || '').trim().toUpperCase() === student.lastName.trim().toUpperCase());
+        if (!same) throw new Error('An existing clinic student uses this number. Ask an administrator to review the school before registering.');
+        activeType = 'student';
+        renderTypeTabs();
+        renderPatientOptions(matches[0].id);
+        await loadRecord();
+        searchStatus.textContent = 'Already registered in SUM. Open the visit below.';
+        return;
+      }
+      picker.value = '';
+      await loadRecord();
+      if (!active() || searchVersion !== version) return;
+      registration.reset();
+      registration.elements.personType.value = 'student';
+      registration.elements.schoolId.value = student.schoolId;
+      ['firstName', 'lastName', 'dob', 'departmentOrClass', 'missionRef'].forEach(name => {
+        registration.elements[name].value = student[name] || '';
+      });
+      registration.querySelector('#missionEmployerLabel').hidden = true;
+      registration.querySelector('#missionFindMca').hidden = student.schoolId !== 'mca';
+      registration.closest('details').open = true;
+      searchStatus.textContent = schoolName(student.schoolId) + ' student found. Review the filled details, then select Register person to start a visit.';
+    } catch (error) {
+      if (active() && searchVersion === version) searchStatus.textContent = error.message || 'School student could not be checked.';
+    }
+  }
+  async function searchPeople() {
+    const query = searchInput.value.normalize('NFKC').trim();
+    const version = ++searchVersion;
+    searchResults.replaceChildren();
+    if (query.length < 2) {
+      searchStatus.textContent = 'Enter at least two name or admission characters.';
+      return;
+    }
+    searchButton.disabled = true;
+    searchStatus.textContent = 'Searching registered people and school students.';
+    const words = query.toUpperCase().split(/\s+/);
+    const local = missionPeople.filter(person => {
+      const label = [person.firstName, person.lastName, person.missionRef, person.departmentOrClass].join(' ').toUpperCase();
+      return words.every(word => label.includes(word));
+    }).slice(0, 12);
+    let schoolStudents = [],
+      unavailable = [],
+      schoolError = '';
+    try {
+      if (mayRegister) {
+        const user = auth.currentUser;
+        if (!user || user.uid !== uid) throw new Error('Sign in again.');
+        const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, '/school-student-search'), {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + (await user.getIdToken()),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            query
+          })
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || !body.ok) throw new Error(body.error || 'School search is unavailable.');
+        schoolStudents = Array.isArray(body.students) ? body.students.slice(0, 24) : [];
+        unavailable = Array.isArray(body.unavailableSchools) ? body.unavailableSchools : [];
+      }
+    } catch (error) {
+      schoolError = error.message || 'School search is temporarily unavailable.';
+    }
+    try {
+      if (!active() || searchVersion !== version) return;
+      local.forEach(person => displaySearchResult([person.lastName || '', person.firstName || ''].join(', ') + ' · Registered in SUM · ' + (person.personType === 'student' ? person.schoolId ? schoolName(person.schoolId) : 'School needs review' : {
+        mchs: 'Mara High',
+        mca: 'MCA',
+        sum: 'SUM',
+        ten31: 'Ten31',
+        other: 'Other'
+      }[person.employer] || 'Employee') + (person.missionRef ? ' · ' + person.missionRef : ''), async () => {
+        if (!active() || searchVersion !== version) return;
+        activeType = '*';
+        renderTypeTabs();
+        renderPatientOptions(person.id);
+        await loadRecord();
+        searchStatus.textContent = 'Registered person opened.';
+      }));
+      schoolStudents.forEach(student => displaySearchResult([student.lastName || '', student.firstName || ''].join(', ') + ' · ' + schoolName(student.schoolId) + (student.departmentOrClass ? ' · ' + student.departmentOrClass : '') + ' · Admission ' + student.missionRef, () => selectSchoolSearchResult(student, version)));
+      searchStatus.textContent = local.length || schoolStudents.length ? local.length + schoolStudents.length + ' matches. Choose the correct school and person.' : 'No matches. You can still use the existing school-specific admission lookup below.';
+      if (unavailable.length) searchStatus.textContent += ' ' + unavailable.map(schoolName).join(' and ') + ' search is temporarily unavailable.';
+      if (schoolError) searchStatus.textContent += ' ' + schoolError;
+    } catch (error) {
+      if (active() && searchVersion === version) searchStatus.textContent = error.message || 'Search is temporarily unavailable.';
+    } finally {
+      searchButton.disabled = false;
+    }
+  }
+  searchInput.oninput = () => {
+    ++searchVersion;
+    searchResults.replaceChildren();
+  };
+  searchInput.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      searchPeople();
+    }
+  };
+  searchButton.onclick = searchPeople;
   function canSendToSchool(person, sectionKey) {
     var _person$missionRef;
     return (person === null || person === void 0 ? void 0 : person.personType) === 'student' && Boolean((_person$missionRef = person.missionRef) === null || _person$missionRef === void 0 ? void 0 : _person$missionRef.trim()) && SCHOOL_SYNCABLE_SECTIONS.has(sectionKey);
@@ -1527,9 +1674,15 @@ async function viewMission(container) {
   async function registerStudent(data) {
     const key = admissionKey(data.missionRef);
     // Older registrations have random document IDs. Check them before reserving a new ID.
-    const snapshot = await patients.where('personType', '==', 'student').get({
+    const [snapshot, mcaSnapshot] = await Promise.all([patients.where('personType', '==', 'student').get({
       source: 'server'
-    });
+    }), mcaPatients.where('personType', '==', 'student').get({
+      source: 'server'
+    })]);
+    if (mcaSnapshot.docs.some(doc => admissionKey(doc.data().missionRef) === key)) {
+      status.textContent = 'An MCA student uses this admission number. Ask an administrator to confirm the school before registering.';
+      return null;
+    }
     const matches = snapshot.docs.filter(doc => admissionKey(doc.data().missionRef) === key);
     if (!active()) return null;
     if (matches.length > 1) {
@@ -1590,27 +1743,33 @@ async function viewMission(container) {
       button.disabled = false;
     }
   };
-  async function findMcaStudent(ref) {
+  async function findSchoolStudent(ref, schoolId) {
     const user = auth.currentUser;
     if (!user || user.uid !== uid) throw new Error('Sign in again.');
-    const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, '/mca-student-match'), {
+    if (!['mchs', 'mca'].includes(schoolId)) throw new Error('Choose the correct student school.');
+    const route = schoolId === 'mca' ? '/mca-student-match' : '/school-student-match';
+    const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, route), {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + (await user.getIdToken()),
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        schoolId: 'mca',
+        schoolId,
         missionRef: ref
       })
     });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok || !body.ok) throw new Error(body.error || 'MCA student lookup is unavailable.');
+    if (!response.ok || !body.ok) throw new Error(body.error || 'School student lookup is unavailable.');
     return body.student;
+  }
+  async function findMcaStudent(ref) {
+    return findSchoolStudent(ref, 'mca');
   }
   if (registration) {
     const toggleMca = () => {
       registration.querySelector('#missionFindMca').hidden = Boolean(picker.value) || registration.elements.personType.value !== 'student' || registration.elements.schoolId.value !== 'mca';
+      registration.querySelector('#missionEmployerLabel').hidden = registration.elements.personType.value !== 'employee';
     };
     registration.addEventListener('change', toggleMca);
     toggleMca();
@@ -1694,7 +1853,7 @@ async function viewMission(container) {
   if (registration) registration.onsubmit = async event => {
     event.preventDefault();
     const button = registration.querySelector('[type=submit]');
-    const [firstName, lastName, dob, personType, departmentOrClass, missionRef, schoolId] = ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId'].map(name => registration.elements[name].value);
+    const [firstName, lastName, dob, personType, departmentOrClass, missionRef, schoolId, employer] = ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId', 'employer'].map(name => registration.elements[name].value);
     if (picker.value || !active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee', 'student'].includes(personType)) return;
     if (personType === 'student' && !['mchs', 'mca'].includes(schoolId)) {
       status.textContent = 'Choose the student school.';
@@ -1702,6 +1861,10 @@ async function viewMission(container) {
     }
     if (personType === 'student' && schoolId === 'mca' && !mcaAvailable) {
       status.textContent = 'MCA records are temporarily unavailable.';
+      return;
+    }
+    if (personType === 'employee' && !['mchs', 'mca', 'sum', 'ten31', 'other'].includes(employer)) {
+      status.textContent = 'Choose the employee employer.';
       return;
     }
     if (personType === 'student' && !missionRef.trim()) {
@@ -1713,6 +1876,9 @@ async function viewMission(container) {
       const data = {
         ...(personType === "student" && schoolId === "mchs" ? {
           schoolId: "mchs"
+        } : {}),
+        ...(personType === "employee" ? {
+          employer
         } : {}),
         firstName: firstName.trim(),
         lastName: lastName.trim(),

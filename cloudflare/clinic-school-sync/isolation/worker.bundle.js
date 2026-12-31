@@ -27,6 +27,61 @@ function schoolFor(value,env,operation) {
   return SCHOOLS[value];
 }
 function createRouting(api) {
+  async function searchStudents(request,env,origin) {
+    const token=(request.headers.get("Authorization") || "").replace(/^Bearer /,"");
+    if (!token) fail(401,"Please sign in again.");
+    let claims;
+    try { claims=await api.verifyClinicIdToken(token); } catch { fail(401,"Clinic staff sign-in could not be verified."); }
+    const profile=await api.clinicDocument(token,"users/"+claims.sub),role=str(profile,"role");
+    if (field(profile,"disabled")===true || field(profile,"active")===false || !["admin","reception","doctor"].includes(role))
+      fail(403,"This staff role cannot search school registrations.");
+    let body;
+    try { body=await request.json(); } catch { fail(400,"Invalid student search."); }
+    const query=typeof body?.query==="string" ? body.query.normalize("NFKC").trim().replace(/\s+/g," ") : "";
+    if (query.length<2 || query.length>50 || /[\u0000-\u001f\u007f]/.test(query)) fail(400,"Enter at least two name or admission characters.");
+    const words=query.split(" "),firstWord=words[0],lastWord=words[words.length-1];
+    const searches=/\d/.test(query) ? [{fieldPath:"admNo",word:firstWord}] :
+      [...new Set([firstWord,lastWord])].flatMap(word=>["firstName","lastName"].map(fieldPath=>({fieldPath,word})))
+        .concat([{fieldPath:"admNo",word:firstWord}]);
+    const results=[],unavailableSchools=[];
+    for (const schoolId of ["mchs","mca"]) {
+      try {
+        const school=schoolFor(schoolId,env,"directory"),schoolToken=await api.schoolAccessToken(env,school);
+        const found=new Map();
+        for (const {fieldPath,word} of searches) {
+          const lower=word.toLowerCase();
+          const variants=[...new Set([word,lower,lower.charAt(0).toUpperCase()+lower.slice(1),word.toUpperCase()])];
+          for (const prefix of variants) {
+          const rows=await api.schoolRequest(schoolToken,school,":runQuery",{method:"POST",body:JSON.stringify({
+            structuredQuery:{from:[{collectionId:school.directory}],
+              select:{fields:["admNo","firstName","lastName","fullName","class","active","status"].map(fieldPath=>({fieldPath}))},
+              where:{compositeFilter:{op:"AND",filters:[
+                {fieldFilter:{field:{fieldPath},op:"GREATER_THAN_OR_EQUAL",value:{stringValue:prefix}}},
+                {fieldFilter:{field:{fieldPath},op:"LESS_THAN",value:{stringValue:prefix+"\uf8ff"}}}
+              ]}},limit:8}
+          })});
+          if (!Array.isArray(rows)) fail(503,"School search is unavailable.");
+          for (const row of rows) {
+            const student=row.document,studentId=id(student);
+            if (!student || !/^[A-Za-z0-9_-]{1,150}$/.test(studentId) || found.has(studentId) ||
+                !student.name?.startsWith("projects/"+school.projectId+"/databases/(default)/documents/"+school.directory+"/") ||
+                !str(student,"admNo") || !str(student,"firstName") || !str(student,"lastName") ||
+                field(student,"active")===false || /^(inactive|left|transferred|graduated)$/i.test(str(student,"status"))) continue;
+            const names=(str(student,"firstName")+" "+str(student,"lastName")+" "+str(student,"fullName")).toLowerCase();
+            if (!(normalizeAdmission(str(student,"admNo")).startsWith(normalizeAdmission(query)) ||
+                query.toLowerCase().split(" ").every(part=>names.split(/\s+/).some(word=>word.startsWith(part))))) continue;
+            found.set(studentId,{schoolId,studentId,missionRef:str(student,"admNo"),firstName:str(student,"firstName"),
+              lastName:str(student,"lastName"),departmentOrClass:str(student,"class")});
+          }
+          }
+        }
+        results.push(...[...found.values()].sort((a,b)=>a.lastName.localeCompare(b.lastName)||a.firstName.localeCompare(b.firstName)).slice(0,12));
+      } catch { unavailableSchools.push(schoolId); }
+    }
+    if (unavailableSchools.length===2) fail(503,"School student search is unavailable.");
+    return new Response(JSON.stringify({ok:true,students:results,unavailableSchools}),{status:200,headers:{
+      "Content-Type":"application/json","Cache-Control":"no-store","Access-Control-Allow-Origin":origin,"Vary":"Origin"}});
+  }
   async function match(env,school,admission) {
     const key=normalizeAdmission(admission);
     if (!key) fail(400,"Enter a valid admission number.");
@@ -102,7 +157,7 @@ function createRouting(api) {
     }
     return new Response(JSON.stringify({ok:true,student:result}),{status:200,headers:{"Content-Type":"application/json","Cache-Control":"no-store","Access-Control-Allow-Origin":origin,"Vary":"Origin"}});
   }
-  return {normalizeAdmission,fail,schoolFor,resolveSync,directoryOrConfirmation};
+  return {normalizeAdmission,fail,schoolFor,resolveSync,directoryOrConfirmation,searchStudents};
 }
 
 return {createRouting};
@@ -839,12 +894,21 @@ async function mcaCredentialCheck(request, env, origin) {
   const profile=await clinicDocument(token,"users/"+claims.sub);
   if (getField(profile,"disabled")===true || getField(profile,"active")===false || fieldString(profile,"role")!=="admin")
     return json({error:"Administrator access is required."},403,origin);
-  const school={id:"mca",projectId:"mara-christian-academy",secret:"MCA_FIREBASE_SERVICE_ACCOUNT"};
-  const access=await schoolAccessToken(env,school);
-  const response=await fetch("https://firestore.googleapis.com/v1/projects/mara-christian-academy/databases/(default)",{
-    headers:{Authorization:"Bearer "+access}
-  });
-  if(!response.ok) throw new Error("MCA database access is not configured.");
+  const fail=(stage,status=0)=>json({error:"MCA diagnostic: "+stage+" ("+status+")",stage,upstreamStatus:status},503,origin);
+  let account;
+  try {account=JSON.parse(env.MCA_FIREBASE_SERVICE_ACCOUNT || "{}");} catch {return fail("credential_format");}
+  if (account.project_id!=="mara-christian-academy" || !String(account.client_email||"").endsWith("@mara-christian-academy.iam.gserviceaccount.com") || !account.private_key) return fail("credential_identity");
+  let assertion;
+  try {assertion=await signServiceJwt(account);} catch {return fail("credential_signing");}
+  let authResponse;
+  try {authResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion})});} catch {return fail("token_network");}
+  if(!authResponse.ok) return fail("token_response",authResponse.status);
+  let authBody;
+  try {authBody=await authResponse.json();} catch {return fail("token_format");}
+  if(!authBody.access_token) return fail("token_format");
+  let response;
+  try {response=await fetch("https://firestore.googleapis.com/v1/projects/mara-christian-academy/databases/(default)",{headers:{Authorization:"Bearer "+authBody.access_token}});} catch {return fail("database_network");}
+  if(!response.ok) return fail("database_response",response.status);
   return json({ok:true},200,origin);
 }
 return {
@@ -862,11 +926,12 @@ return {
       }
     });
     const path = new URL(request.url).pathname;
-    if (request.method !== "POST" || !["/sync","/students","/student-match","/confirm-school","/credential-check"].includes(path)) {
+    if (request.method !== "POST" || !["/sync","/students","/student-match","/student-search","/confirm-school","/credential-check"].includes(path)) {
       return json({ error: "Not found." }, 404, origin);
     }
     try {
       if (path==="/credential-check") return await mcaCredentialCheck(request,env,origin);
+      if (path==="/student-search") return await routing.searchStudents(request,env,origin);
       if (path==="/students") return await schoolStudents(request,env,origin);
       if (path!=="/sync") return await routing.directoryOrConfirmation(request,env,origin,path==="/confirm-school");
       return await syncVisit(request, env, origin);
@@ -893,16 +958,19 @@ export default {
         return new Response(JSON.stringify({error:"Requested school does not match the MCHS route."}),{status:422,headers:{"Content-Type":"application/json","Access-Control-Allow-Origin":origin==="https://straightupmedical.github.io"?origin:"null"}});
       }
     }
-    if(path!=="/mca-sync" && path!=="/mca-student-match" && path!=="/mca-status") return legacy.fetch(request,env);
+    if(path!=="/mca-sync" && path!=="/mca-student-match" && path!=="/mca-status" &&
+       path!=="/school-student-search" && path!=="/school-student-match") return legacy.fetch(request,env);
     const origin=request.headers.get("Origin")||"";
     if(origin!=="https://straightupmedical.github.io") return new Response("Forbidden",{status:403});
     if(request.method==="OPTIONS") return legacy.fetch(request,env);
     if(request.method!=="POST") return new Response("Not found",{status:404});
     let body;
     try {body=await request.json();} catch {return new Response(JSON.stringify({error:"Invalid request."}),{status:400,headers:{"Content-Type":"application/json","Access-Control-Allow-Origin":origin}});}
-    if(!body || body.schoolId!=="mca") return new Response(JSON.stringify({error:"Choose MCA explicitly."}),{status:422,headers:{"Content-Type":"application/json","Access-Control-Allow-Origin":origin}});
+    if(!body || (path!=="/school-student-search" && path!=="/school-student-match" && body.schoolId!=="mca"))
+      return new Response(JSON.stringify({error:"Choose MCA explicitly."}),{status:422,headers:{"Content-Type":"application/json","Access-Control-Allow-Origin":origin}});
     const url=new URL(request.url);
-    url.pathname=path==="/mca-sync"?"/sync":path==="/mca-status"?"/credential-check":"/student-match";
+    url.pathname=path==="/mca-sync"?"/sync":path==="/mca-status"?"/credential-check":
+      path==="/school-student-search"?"/student-search":"/student-match";
     return mca.fetch(new Request(url.toString(),{method:"POST",headers:request.headers,body:JSON.stringify(body)}),env);
   }
 };
