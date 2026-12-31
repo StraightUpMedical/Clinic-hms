@@ -1262,6 +1262,7 @@ async function viewMission(container) {
   const role = CURRENT_USER === null || CURRENT_USER === void 0 ? void 0 : CURRENT_USER.role;
   if (!uid || !NAV_ITEMS.find(item => item.key === 'mission').roles.includes(role)) return;
   const patients = db.collection('missionPatients');
+  const mcaPatients = db.collection('mcaMissionPatients');
   const mayRegister = ['admin', 'reception', 'doctor'].includes(role);
   const panel = el(`<section class="card p-6 space-y-4">
     <h2 class="text-xl font-bold">Mission Employees & Students</h2>
@@ -1283,6 +1284,8 @@ async function viewMission(container) {
         <label class="label">Person type
           <select class="input" name="personType" required><option value="employee">Employee</option><option value="student">Student</option></select>
         </label>
+        <label class="label">School for students <select class="input" name="schoolId"><option value="">Choose school</option><option value="mchs">Mara Christian High School</option><option value="mca">Mara Christian Academy</option></select></label>
+        <button type="button" id="missionFindMca" class="btn btn-secondary">Find MCA student</button>
         <label class="label">Department / class <input class="input" name="departmentOrClass" maxlength="120"></label>
         <label class="label">Student admission number / employee number <input class="input" name="missionRef" maxlength="100"></label>
         <p id="missionRegistrationHint" class="text-sm text-gray-600" role="status" hidden></p>
@@ -1294,6 +1297,7 @@ async function viewMission(container) {
   </section>`);
   container.replaceChildren(panel);
   const status = panel.querySelector('#missionStatus');
+  if (role === 'admin') status.insertAdjacentElement('afterend', el('<button type="button" id="missionMcaStatus" class="btn btn-secondary">Check MCA connection</button>'));
   const picker = panel.querySelector('#missionPatient');
   const typeTabs = panel.querySelector('#missionTypeTabs');
   const details = panel.querySelector('#missionDetails');
@@ -1304,13 +1308,14 @@ async function viewMission(container) {
   };
   let selectionVersion = 0;
   let missionPeople = [];
+  let mcaAvailable = false;
   let activeType = '*';
   const schoolSyncStates = new Map();
   function fillRegistrationFromSelection() {
     if (!registration) return;
     const person = missionPeople.find(item => item.id === picker.value);
     registration.reset();
-    ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef'].forEach(name => {
+    ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId'].forEach(name => {
       const field = registration.elements[name];
       if (person) field.value = person[name] || '';
       field.disabled = Boolean(person);
@@ -1321,6 +1326,7 @@ async function viewMission(container) {
     const hint = registration.querySelector('#missionRegistrationHint');
     hint.hidden = !person;
     hint.textContent = person ? 'Details for the selected person. Record care in the sections below.' : '';
+    registration.querySelector("#missionFindMca").hidden = Boolean(person) || registration.elements.personType.value !== "student" || registration.elements.schoolId.value !== "mca";
   }
   function renderTypeTabs() {
     typeTabs.querySelectorAll('[data-type]').forEach(button => {
@@ -1334,7 +1340,7 @@ async function viewMission(container) {
     const visiblePeople = missionPeople.filter(person => activeType === '*' || person.personType === activeType);
     picker.replaceChildren(new Option('Choose a person', ''));
     visiblePeople.forEach(person => {
-      const typeLabel = person.personType === 'student' ? 'Student' : 'Employee';
+      const typeLabel = person.personType === 'student' ? person.clinicCollection === 'mcaMissionPatients' ? 'Student - MCA' : 'Student - existing' : 'Employee';
       const reference = person.missionRef ? ` · ${person.missionRef}` : '';
       picker.add(new Option(`${person.lastName || ''}, ${person.firstName || ''} · ${typeLabel}${reference}`, person.id));
     });
@@ -1345,11 +1351,31 @@ async function viewMission(container) {
     const snapshot = await patients.orderBy('lastName').get({
       source: 'server'
     });
+    let mcaSnapshot;
+    try {
+      mcaSnapshot = await mcaPatients.orderBy('lastName').get({
+        source: 'server'
+      });
+      mcaAvailable = true;
+    } catch (_unused10) {
+      mcaSnapshot = {
+        docs: []
+      };
+      mcaAvailable = false;
+    }
     if (!active()) return;
+    if (registration) registration.elements.schoolId.querySelector('option[value="mca"]').disabled = !mcaAvailable;
     missionPeople = snapshot.docs.map(doc => ({
       ...doc.data(),
-      id: doc.id
-    }));
+      id: doc.id,
+      docId: doc.id,
+      clinicCollection: 'missionPatients'
+    })).concat(mcaSnapshot.docs.map(doc => ({
+      ...doc.data(),
+      id: 'mca:' + doc.id,
+      docId: doc.id,
+      clinicCollection: 'mcaMissionPatients'
+    })));
     renderTypeTabs();
     renderPatientOptions(selected);
     fillRegistrationFromSelection();
@@ -1362,14 +1388,17 @@ async function viewMission(container) {
     const user = auth.currentUser;
     if (!user || !canSendToSchool(person, sectionKey)) throw new Error('A student admission number is required.');
     const token = await user.getIdToken();
-    const response = await fetch(SCHOOL_CLINIC_SYNC_URL, {
+    const response = await fetch(person.clinicCollection === "mcaMissionPatients" ? SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, "/mca-sync") : SCHOOL_CLINIC_SYNC_URL, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        missionPatientId: person.id,
+        missionPatientId: person.docId || person.id,
+        ...(person.clinicCollection === "mcaMissionPatients" ? {
+          schoolId: "mca"
+        } : {}),
         missionRef: person.missionRef.trim(),
         sourceRecordId: recordId,
         section: sectionKey
@@ -1386,7 +1415,7 @@ async function viewMission(container) {
       await syncStudentNote(person, sectionKey, recordId);
       feedback.textContent = 'Copied to the school Clinic Visits record.';
       await loadRecord();
-    } catch (_unused10) {
+    } catch (_unused11) {
       schoolSyncStates.set(recordId, 'failed');
       feedback.textContent = 'Saved in Clinic HMS. School copy failed; check the admission number and retry.';
       button.disabled = false;
@@ -1407,11 +1436,12 @@ async function viewMission(container) {
     const version = ++selectionVersion;
     details.replaceChildren();
     if (!id) return;
-    appendProgramReportButton(details, 'missionPatients', id, MISSION_SECTIONS, 'Mission Employee or Student');
     const person = missionPeople.find(item => item.id === id);
+    if (!person) return;
+    appendProgramReportButton(details, person.clinicCollection, person.docId, MISSION_SECTIONS, 'Mission Employee or Student');
     const sections = Object.entries(MISSION_SECTIONS).filter(([, section]) => section.read.includes(role));
     await Promise.all(sections.map(async ([key, section]) => {
-      const records = patients.doc(id).collection(key);
+      const records = db.collection(person.clinicCollection).doc(person.docId).collection(key);
       const card = el(`<section class="border rounded p-3"><h3 class="font-semibold">${section.label}</h3>
         <div class="mt-2 text-sm" aria-live="polite">Loading…</div>${section.write.includes(role) ? `
         <form class="mt-3 space-y-2"><label class="label">New entry <textarea class="input" name="note" maxlength="5000" required></textarea></label>
@@ -1456,6 +1486,9 @@ async function viewMission(container) {
           const syncToSchool = canSendToSchool(person, key);
           const entryRef = records.doc();
           await entryRef.set({
+            ...(person.clinicCollection === "mcaMissionPatients" ? {
+              schoolId: "mca"
+            } : {}),
             note,
             createdBy: uid,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -1465,7 +1498,7 @@ async function viewMission(container) {
             try {
               await syncStudentNote(person, key, entryRef.id);
               feedback.textContent = 'Entry saved and copied to the school Clinic Visits record.';
-            } catch (_unused11) {
+            } catch (_unused12) {
               schoolSyncStates.set(entryRef.id, 'failed');
               feedback.textContent = 'Entry saved in Clinic HMS. School copy failed; check the admission number and retry.';
             }
@@ -1477,7 +1510,7 @@ async function viewMission(container) {
           await refresh().catch(() => {
             feedback.textContent = 'Entry saved. Reopen the patient to refresh the list.';
           });
-        } catch (_unused12) {
+        } catch (_unused13) {
           feedback.textContent = 'Could not save the entry. Check your permissions and connection.';
         } finally {
           button.disabled = false;
@@ -1489,7 +1522,7 @@ async function viewMission(container) {
     }));
   }
   function admissionKey(value) {
-    return String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+    return String(value || '').normalize('NFKC').trim().toUpperCase().replace(/\s+/g, '');
   }
   async function registerStudent(data) {
     const key = admissionKey(data.missionRef);
@@ -1530,6 +1563,128 @@ async function viewMission(container) {
     status.textContent = 'Already registered. Check the selected student before adding a visit. No record was added.';
     return null;
   }
+  const mcaStatusButton = panel.querySelector('#missionMcaStatus');
+  if (mcaStatusButton) mcaStatusButton.onclick = async function () {
+    const button = this;
+    button.disabled = true;
+    status.textContent = 'Checking MCA connection.';
+    try {
+      const user = auth.currentUser;
+      if (!user || user.uid !== uid) throw new Error('Sign in again.');
+      const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, '/mca-status'), {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + (await user.getIdToken()),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          schoolId: 'mca'
+        })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) throw new Error(result.error || 'MCA connection is not ready.');
+      if (active()) status.textContent = 'MCA credentials verified.';
+    } catch (error) {
+      if (active()) status.textContent = error.message || 'MCA connection could not be checked.';
+    } finally {
+      button.disabled = false;
+    }
+  };
+  async function findMcaStudent(ref) {
+    const user = auth.currentUser;
+    if (!user || user.uid !== uid) throw new Error('Sign in again.');
+    const response = await fetch(SCHOOL_CLINIC_SYNC_URL.replace(/\/sync$/, '/mca-student-match'), {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + (await user.getIdToken()),
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        schoolId: 'mca',
+        missionRef: ref
+      })
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || !body.ok) throw new Error(body.error || 'MCA student lookup is unavailable.');
+    return body.student;
+  }
+  if (registration) {
+    const toggleMca = () => {
+      registration.querySelector('#missionFindMca').hidden = Boolean(picker.value) || registration.elements.personType.value !== 'student' || registration.elements.schoolId.value !== 'mca';
+    };
+    registration.addEventListener('change', toggleMca);
+    toggleMca();
+    registration.querySelector('#missionFindMca').onclick = async function () {
+      const button = this,
+        ref = registration.elements.missionRef.value.trim();
+      if (!ref) {
+        status.textContent = 'Enter the MCA admission number first.';
+        return;
+      }
+      button.disabled = true;
+      try {
+        const student = await findMcaStudent(ref);
+        if (!active() || picker.value || registration.elements.schoolId.value !== 'mca' || registration.elements.missionRef.value.trim() !== ref) return;
+        ['firstName', 'lastName', 'dob', 'departmentOrClass', 'missionRef'].forEach(name => registration.elements[name].value = student[name] || '');
+        status.textContent = 'MCA student found. Check the details before registering.';
+      } catch (error) {
+        if (active()) status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+  async function registerMca(data) {
+    const schoolStudent = await findMcaStudent(data.missionRef);
+    const key = admissionKey(data.missionRef);
+    const identity = value => String(value || '').normalize('NFKC').trim().toUpperCase().replace(/\s+/g, ' ');
+    if (!schoolStudent || schoolStudent.schoolId !== 'mca' || !/^[A-Za-z0-9_-]{1,150}$/.test(schoolStudent.studentId || '') || admissionKey(schoolStudent.missionRef) !== key || identity(data.firstName) !== identity(schoolStudent.firstName) || identity(data.lastName) !== identity(schoolStudent.lastName) || data.dob && schoolStudent.dob && data.dob !== schoolStudent.dob) throw new Error('The clinic and MCA student details do not match.');
+    const [oldSnapshot, mcaSnapshot] = await Promise.all([patients.where('personType', '==', 'student').get({
+      source: 'server'
+    }), mcaPatients.where('personType', '==', 'student').get({
+      source: 'server'
+    })]);
+    if (oldSnapshot.docs.some(doc => admissionKey(doc.data().missionRef) === key)) {
+      status.textContent = 'An existing student uses this admission number. Ask an administrator to check before creating a duplicate.';
+      return null;
+    }
+    const matches = mcaSnapshot.docs.filter(doc => admissionKey(doc.data().missionRef) === key);
+    if (matches.length > 1) {
+      status.textContent = 'Multiple MCA records use this number. Ask an administrator to review them.';
+      return null;
+    }
+    if (matches.length) {
+      const record = matches[0].data();
+      if (record.schoolStudentId !== schoolStudent.studentId) {
+        status.textContent = 'MCA identity conflict. Ask an administrator to review it.';
+        return null;
+      }
+      activeType = 'student';
+      await loadPatients('mca:' + matches[0].id);
+      await loadRecord();
+      status.textContent = 'Already registered. No duplicate record was added.';
+      return null;
+    }
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mca/' + key));
+    const id = 'student_mca_' + Array.from(new Uint8Array(bytes), n => ('0' + n.toString(16)).slice(-2)).join('');
+    const ref = mcaPatients.doc(id);
+    const existing = await db.runTransaction(async tx => {
+      const found = await tx.get(ref);
+      if (!active()) throw new Error('Session changed.');
+      if (found.exists) return found;
+      tx.set(ref, {
+        ...data,
+        schoolId: 'mca',
+        schoolStudentId: schoolStudent.studentId
+      });
+      return null;
+    });
+    if (existing) {
+      status.textContent = 'This MCA student is already registered. Reopen the list.';
+      return null;
+    }
+    return ref;
+  }
   picker.onchange = loadRecord;
   if (registration) registration.querySelector('#missionRegisterNew').onclick = () => {
     picker.value = '';
@@ -1539,8 +1694,16 @@ async function viewMission(container) {
   if (registration) registration.onsubmit = async event => {
     event.preventDefault();
     const button = registration.querySelector('[type=submit]');
-    const [firstName, lastName, dob, personType, departmentOrClass, missionRef] = ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef'].map(name => registration.elements[name].value);
+    const [firstName, lastName, dob, personType, departmentOrClass, missionRef, schoolId] = ['firstName', 'lastName', 'dob', 'personType', 'departmentOrClass', 'missionRef', 'schoolId'].map(name => registration.elements[name].value);
     if (picker.value || !active() || button.disabled || !firstName.trim() || !lastName.trim() || !['employee', 'student'].includes(personType)) return;
+    if (personType === 'student' && !['mchs', 'mca'].includes(schoolId)) {
+      status.textContent = 'Choose the student school.';
+      return;
+    }
+    if (personType === 'student' && schoolId === 'mca' && !mcaAvailable) {
+      status.textContent = 'MCA records are temporarily unavailable.';
+      return;
+    }
     if (personType === 'student' && !missionRef.trim()) {
       status.textContent = 'Enter the school admission number so visits can be matched to the school record.';
       return;
@@ -1548,6 +1711,9 @@ async function viewMission(container) {
     button.disabled = true;
     try {
       const data = {
+        ...(personType === "student" && schoolId === "mchs" ? {
+          schoolId: "mchs"
+        } : {}),
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         dob,
@@ -1557,16 +1723,16 @@ async function viewMission(container) {
         createdBy: uid,
         createdAt: firebase.firestore.FieldValue.serverTimestamp()
       };
-      const ref = personType === 'student' ? await registerStudent(data) : await patients.add(data);
+      const ref = personType === 'student' ? schoolId === 'mca' ? await registerMca(data) : await registerStudent(data) : await patients.add(data);
       if (!ref || !active()) return;
       registration.reset();
       activeType = personType;
       status.textContent = `${personType === 'student' ? 'Student' : 'Employee'} registered.`;
-      await loadPatients(ref.id).then(loadRecord).catch(() => {
+      await loadPatients(personType === 'student' && schoolId === 'mca' ? 'mca:' + ref.id : ref.id).then(loadRecord).catch(() => {
         status.textContent = 'Registered. Reopen Mission Employees & Students to refresh.';
       });
-    } catch (_unused13) {
-      status.textContent = 'Could not register the patient. Check your permissions and connection.';
+    } catch (error) {
+      status.textContent = error.message || 'Could not register the patient. Check your permissions and connection.';
     } finally {
       button.disabled = false;
     }
